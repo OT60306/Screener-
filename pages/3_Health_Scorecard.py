@@ -10,7 +10,7 @@ from src.common.charts import render_price_chart
 from src.common.format import fmt, fmt_pct, fmt_money, render_kv_rows, render_series_table, verdict_badge
 from src.value.report import build_stock_health_report, scan_leaderboard
 
-st.title("Stock Health Scorecard")
+st.title("Sector Screening")
 
 cfg = load_config()
 universe = load_universe(cfg.get("universe_file", "data/universe.csv"))

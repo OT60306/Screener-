@@ -10,7 +10,7 @@ apply_theme()
 # The app opens directly on Market Pulse.
 pages = [
     st.Page("pages/1_Market_Pulse.py", title="Market Pulse", default=True),
+    st.Page("pages/3_Health_Scorecard.py", title="Sector Screening"),
     st.Page("pages/2_Trading_Scanner.py", title="Trading Scanner"),
-    st.Page("pages/3_Health_Scorecard.py", title="Health Scorecard"),
 ]
 st.navigation(pages).run()

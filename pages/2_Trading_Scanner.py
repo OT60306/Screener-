@@ -264,7 +264,7 @@ else:
             else:
                 st.caption("No clear contraction structure detected in the recent price history.")
 
-            if st.button(f"View Health Scorecard for {selected}"):
+            if st.button(f"Open {selected} in Sector Screening"):
                 st.query_params["ticker"] = selected
                 st.switch_page("pages/3_Health_Scorecard.py")
 
