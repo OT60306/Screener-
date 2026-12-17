@@ -346,3 +346,15 @@ stage_cycle:
   breadth_ttl_hours: 0.5         # breadth (A/D) recompute interval — ~500 tickers per refresh
   price_ttl_hours: 0.25          # index price refresh interval for the near-real-time read
   ad_lookback_weeks: 52          # A/D-line weeks shown + used for new-high/divergence checks
+  sectors:                       # Sector Screening — name = GICS sector (breadth), etf = price/WMA30 source
+    - {name: "Information Technology", etf: "XLK"}
+    - {name: "Communication Services", etf: "XLC"}
+    - {name: "Consumer Discretionary", etf: "XLY"}
+    - {name: "Financials", etf: "XLF"}
+    - {name: "Health Care", etf: "XLV"}
+    - {name: "Industrials", etf: "XLI"}
+    - {name: "Consumer Staples", etf: "XLP"}
+    - {name: "Energy", etf: "XLE"}
+    - {name: "Utilities", etf: "XLU"}
+    - {name: "Materials", etf: "XLB"}
+    - {name: "Real Estate", etf: "XLRE"}

@@ -50,6 +50,29 @@ def get_sp500_tickers(ttl_hours: float = 720) -> list[str]:
         return load_universe(_FALLBACK_FILE)
 
 
+def get_sp500_sector_map(ttl_hours: float = 720) -> dict[str, str]:
+    """{ticker: GICS sector} for the S&P 500, from the same Wikipedia table
+    as get_sp500_tickers(). Returns {} (never raises) if unavailable — the
+    sector breadth read then shows "unavailable" instead of crashing."""
+
+    def fetch():
+        resp = requests.get(
+            "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", headers=_HEADERS, timeout=20
+        )
+        resp.raise_for_status()
+        table = pd.read_html(StringIO(resp.text))[0]
+        tickers = _clean_tickers(table["Symbol"].tolist())
+        if len(tickers) < _MIN_SP500:
+            raise ValueError(f"unexpectedly few S&P 500 tickers parsed: {len(tickers)}")
+        return dict(zip(tickers, table["GICS Sector"].astype(str).str.strip().tolist()))
+
+    try:
+        mapping, _fresh = cached_fetch("market", "sp500_sector_map", ttl_hours, fetch)
+        return mapping
+    except Exception:
+        return {}
+
+
 def get_nasdaq100_tickers(ttl_hours: float = 720) -> list[str]:
     """~100 tickers, scraped from Wikipedia's NASDAQ-100 constituents table."""
 

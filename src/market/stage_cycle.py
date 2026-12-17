@@ -27,7 +27,7 @@ import yfinance as yf
 
 from src.common.cache import cached_fetch
 from src.common.data_fetch import get_price_history
-from src.common.market_index import get_sp500_tickers
+from src.common.market_index import get_sp500_sector_map, get_sp500_tickers
 from src.trading import indicators as ind
 
 
@@ -110,7 +110,12 @@ def breadth_read(net_adv: pd.Series, momentum_days: int = 200, lookback_weeks: i
     days_on_side = _run_length(positive)
     since = mi.index[-days_on_side]
     mi_weekly = mi.resample("W-FRI").last().dropna()
-    weeks_on_side = _run_length(mi_weekly > 0)
+    # weekly bars spanned since the daily crossing — derived from the same
+    # crossing date so "since" and "weeks" always agree
+    weeks_on_side = int(mi.loc[since:].resample("W-FRI").last().dropna().shape[0])
+    # run reaches back to the first computable MI value: the real crossing
+    # is older than the fetched history, so the duration is a lower bound
+    since_capped = days_on_side >= len(mi)
 
     return {
         "ad_line_weekly": ad_weekly,
@@ -126,6 +131,7 @@ def breadth_read(net_adv: pd.Series, momentum_days: int = 200, lookback_weeks: i
         "mi_days_on_side": days_on_side,
         "mi_weeks_on_side": weeks_on_side,
         "mi_since": since,
+        "mi_since_capped": since_capped,
         "mi_weekly": mi_weekly.tail(lookback_weeks),
         "last_date": net_adv.index[-1],
     }
@@ -150,7 +156,15 @@ def ad_divergence(index_weekly_close: pd.Series, ad_weekly: pd.Series, near_pct:
 
 # ------------------------------------------------------------- data access
 
-def _fetch_net_advances(ttl_hours: float) -> tuple[Optional[pd.Series], bool, int]:
+ALL_KEY = "S&P 500"
+
+
+def _fetch_breadth(ttl_hours: float) -> tuple[dict[str, pd.Series], bool, dict[str, int]]:
+    """One download of every S&P 500 member -> daily net advances for the
+    whole index (key ALL_KEY) and for each GICS sector. Cached as one blob so
+    Market Pulse and Sector Screening share the same ~500-ticker fetch.
+    Returns ({}, False, {}) if unavailable."""
+
     def fetch():
         tickers = get_sp500_tickers()
         data = yf.download(
@@ -161,40 +175,65 @@ def _fetch_net_advances(ttl_hours: float) -> tuple[Optional[pd.Series], bool, in
         closes = closes.dropna(how="all")
         if closes.shape[1] < 100 or len(closes) < 250:
             raise ValueError(f"too little breadth data: {closes.shape}")
-        na = net_advances(closes)
-        return {
-            "dates": [d.isoformat() for d in na.index],
-            "values": [int(v) for v in na.values],
-            "n_tickers": int(closes.shape[1]),
-        }
+        groups = {ALL_KEY: list(closes.columns)}
+        for t, sector in get_sp500_sector_map().items():
+            if t in closes.columns:
+                groups.setdefault(sector, []).append(t)
+        out = {"dates": None, "series": {}, "counts": {}}
+        for name, cols in groups.items():
+            na = net_advances(closes[cols])
+            out["dates"] = [d.isoformat() for d in na.index]
+            out["series"][name] = [int(v) for v in na.values]
+            out["counts"][name] = len(cols)
+        return out
 
     try:
-        raw, fresh = cached_fetch("market", "sp500_net_advances", ttl_hours, fetch)
+        raw, fresh = cached_fetch("market", "sp500_breadth_by_sector", ttl_hours, fetch)
         idx = pd.to_datetime(raw["dates"], utc=True)
-        return pd.Series(raw["values"], index=idx, dtype=float), fresh, raw.get("n_tickers", 0)
+        series = {k: pd.Series(v, index=idx, dtype=float) for k, v in raw["series"].items()}
+        return series, fresh, raw.get("counts", {})
     except Exception:
-        return None, False, 0
+        return {}, False, {}
+
+
+def _cycle_for(ticker: str, net_adv: Optional[pd.Series], sc: dict) -> dict:
+    """The four Market-Pulse reads for one price ticker + one breadth series."""
+    window = int(sc.get("wma_weeks", 30))
+    daily = get_price_history(ticker, ttl_hours=float(sc.get("price_ttl_hours", 0.25)))
+    weekly = ind.resample_weekly(daily)
+    trend = price_vs_wma(weekly, window, float(sc.get("slope_flat_pct", 0.1)))
+    breadth = breadth_read(net_adv, int(sc.get("momentum_days", 200)), int(sc.get("ad_lookback_weeks", 52)))
+    divergence = (
+        ad_divergence(weekly["Close"], breadth["ad_line_weekly"])
+        if breadth and weekly is not None else None
+    )
+    return {"ticker": ticker, "weekly": weekly, "trend": trend, "breadth": breadth, "divergence": divergence}
 
 
 def build_stage_cycle(cfg: dict, ticker: str) -> dict:
-    """Never raises — each half reports its own error so one failing source
-    doesn't blank the other."""
+    """Market Pulse: the selected index + whole-S&P-500 breadth. Never
+    raises — each half reports its own None so one failing source doesn't
+    blank the other."""
     sc = cfg.get("stage_cycle", {})
-    window = int(sc.get("wma_weeks", 30))
-    out: dict = {"ticker": ticker}
-
-    daily = get_price_history(ticker, ttl_hours=float(sc.get("price_ttl_hours", 0.25)))
-    weekly = ind.resample_weekly(daily)
-    out["trend"] = price_vs_wma(weekly, window, float(sc.get("slope_flat_pct", 0.1)))
-    out["weekly"] = weekly
-
-    net_adv, fresh, n = _fetch_net_advances(float(sc.get("breadth_ttl_hours", 0.5)))
-    lookback = int(sc.get("ad_lookback_weeks", 52))
-    out["breadth"] = breadth_read(net_adv, int(sc.get("momentum_days", 200)), lookback)
+    series, fresh, counts = _fetch_breadth(float(sc.get("breadth_ttl_hours", 0.5)))
+    out = _cycle_for(ticker, series.get(ALL_KEY), sc)
     out["breadth_fresh"] = fresh
-    out["breadth_n"] = n
-    out["divergence"] = (
-        ad_divergence(weekly["Close"], out["breadth"]["ad_line_weekly"])
-        if out["breadth"] and weekly is not None else None
-    )
+    out["breadth_n"] = counts.get(ALL_KEY, 0)
     return out
+
+
+def build_sector_cycles(cfg: dict) -> dict:
+    """Sector Screening: the same four reads per GICS sector — price/WMA30
+    from the sector's SPDR ETF, breadth from that sector's S&P 500 members.
+    Sectors come from config.yaml stage_cycle.sectors (name must match the
+    GICS sector name on the S&P 500 constituents table)."""
+    sc = cfg.get("stage_cycle", {})
+    series, fresh, counts = _fetch_breadth(float(sc.get("breadth_ttl_hours", 0.5)))
+    rows = []
+    for item in sc.get("sectors", []):
+        name, etf = item["name"], item["etf"]
+        r = _cycle_for(etf, series.get(name), sc)
+        r["sector"] = name
+        r["breadth_n"] = counts.get(name, 0)
+        rows.append(r)
+    return {"sectors": rows, "breadth_fresh": fresh}

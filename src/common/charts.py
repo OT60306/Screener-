@@ -124,7 +124,8 @@ def render_price_chart(
 
 
 def stage_cycle_chart(ticker: str, weekly: pd.DataFrame, wma_series: pd.Series | None,
-                      breadth: dict | None, display_weeks: int = 52) -> go.Figure:
+                      breadth: dict | None, display_weeks: int = 52,
+                      breadth_label: str = "S&P 500") -> go.Figure:
     """Market Stage Cycle panel (Page 1): weekly candles + 30-week WMA on
     top, S&P 500 A/D line (+ its 30-week MA) in the middle, Momentum Index
     (200-day MA of net advances) as +/- bars underneath. Same static,
@@ -134,7 +135,7 @@ def stage_cycle_chart(ticker: str, weekly: pd.DataFrame, wma_series: pd.Series |
     fig = make_subplots(
         rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.04,
         row_heights=[0.5, 0.25, 0.25] if has_breadth else [1.0],
-        subplot_titles=(f"{ticker} weekly + WMA30", "A/D line (S&P 500) + 30-wk MA", "Momentum Index")
+        subplot_titles=(f"{ticker} weekly + WMA30", f"A/D line ({breadth_label}) + 30-wk MA", "Momentum Index")
         if has_breadth else (f"{ticker} weekly + WMA30",),
     )
     w = weekly.tail(display_weeks)

@@ -53,3 +53,15 @@ def test_breadth_read_momentum_sign_and_duration():
 def test_breadth_read_none_on_short_history():
     idx = pd.bdate_range("2024-01-01", periods=100, tz="UTC")
     assert sc.breadth_read(pd.Series(1.0, index=idx), momentum_days=200) is None
+
+
+def test_breadth_read_weeks_match_since_and_capped_flag():
+    idx = pd.bdate_range("2024-01-01", periods=400, tz="UTC")
+    r = sc.breadth_read(pd.Series(10.0, index=idx), momentum_days=200)
+    assert r["mi_above_zero"] is True
+    assert r["mi_since_capped"] is True          # never crossed within the history
+    vals = np.r_[np.full(300, 50.0), np.full(100, -200.0)]
+    r2 = sc.breadth_read(pd.Series(vals, index=idx), momentum_days=200)
+    assert r2["mi_since_capped"] is False
+    spanned = pd.Series(1, index=idx[idx >= r2["mi_since"]]).resample("W-FRI").last().dropna().shape[0]
+    assert r2["mi_weeks_on_side"] == spanned
