@@ -121,3 +121,47 @@ def render_price_chart(
         price_chart(df, ticker, pivot_info, ema_spans, display_bars, timeframe_label),
         width="stretch", config=PLOTLY_CONFIG,
     )
+
+
+def stage_cycle_chart(ticker: str, weekly: pd.DataFrame, wma_series: pd.Series | None,
+                      breadth: dict | None, display_weeks: int = 52) -> go.Figure:
+    """Market Stage Cycle panel (Page 1): weekly candles + 30-week WMA on
+    top, S&P 500 A/D line (+ its 30-week MA) in the middle, Momentum Index
+    (200-day MA of net advances) as +/- bars underneath. Same static,
+    white-background look as price_chart()."""
+    has_breadth = breadth is not None
+    rows = 3 if has_breadth else 1
+    fig = make_subplots(
+        rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.04,
+        row_heights=[0.5, 0.25, 0.25] if has_breadth else [1.0],
+        subplot_titles=(f"{ticker} weekly + WMA30", "A/D line (S&P 500) + 30-wk MA", "Momentum Index")
+        if has_breadth else (f"{ticker} weekly + WMA30",),
+    )
+    w = weekly.tail(display_weeks)
+    fig.add_trace(go.Candlestick(
+        x=w.index, open=w["Open"], high=w["High"], low=w["Low"], close=w["Close"], name=ticker,
+        showlegend=False, increasing_line_color=UP_COLOR, increasing_fillcolor=UP_COLOR,
+        decreasing_line_color=DOWN_COLOR, decreasing_fillcolor=DOWN_COLOR,
+    ), row=1, col=1)
+    if wma_series is not None:
+        m = wma_series.loc[wma_series.index >= w.index[0]]
+        fig.add_trace(go.Scatter(x=m.index, y=m, mode="lines", name="WMA30",
+                                 line=dict(width=2, color="#4c78a8"), showlegend=False), row=1, col=1)
+    if has_breadth:
+        ad, ad_ma, mi = breadth["ad_line_weekly"], breadth["ad_ma_weekly"], breadth["mi_weekly"]
+        fig.add_trace(go.Scatter(x=ad.index, y=ad, mode="lines", line=dict(width=1.8, color="#1B1931"),
+                                 showlegend=False), row=2, col=1)
+        fig.add_trace(go.Scatter(x=ad_ma.index, y=ad_ma, mode="lines", line=dict(width=1.3, color="#f2a900", dash="dot"),
+                                 showlegend=False), row=2, col=1)
+        fig.add_trace(go.Bar(x=mi.index, y=mi, marker_color=[UP_COLOR if v > 0 else DOWN_COLOR for v in mi],
+                             showlegend=False), row=3, col=1)
+        fig.add_hline(y=0, line_color="rgba(27,25,49,0.5)", line_width=1, row=3, col=1)
+    fig.update_layout(
+        xaxis_rangeslider_visible=False, height=720 if has_breadth else 420,
+        margin=dict(l=10, r=10, t=40, b=10), dragmode=False,
+        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#000000"),
+    )
+    fig.update_annotations(font=dict(color="#000000", size=13))
+    fig.update_xaxes(gridcolor="rgba(27,25,49,0.10)", fixedrange=True, tickfont=dict(color="#000000"))
+    fig.update_yaxes(gridcolor="rgba(27,25,49,0.10)", fixedrange=True, tickfont=dict(color="#000000"))
+    return fig

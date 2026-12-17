@@ -337,3 +337,12 @@ macro_events:
     frequency: "monthly, ~mid-month"
     date: "2026-09-11"
     consensus: "Consensus: headline CPI +0.2% m/m, core CPI +0.3% m/m"
+
+stage_cycle:
+  # Market Pulse "Market Stage Cycle" panel — Weinstein-style, weekly bars.
+  wma_weeks: 30                  # 30-week weighted MA (linear weights 30..1)
+  slope_flat_pct: 0.1            # |weekly change of WMA| below this % reads as "flat"
+  momentum_days: 200             # Weinstein Momentum Index = 200-day MA of daily net advances
+  breadth_ttl_hours: 0.5         # breadth (A/D) recompute interval — ~500 tickers per refresh
+  price_ttl_hours: 0.25          # index price refresh interval for the near-real-time read
+  ad_lookback_weeks: 52          # A/D-line weeks shown + used for new-high/divergence checks
