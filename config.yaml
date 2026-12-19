@@ -9,6 +9,9 @@ cache:
   market_ttl_hours: 24           # fear & greed
   macro_calendar_ttl_hours: 168  # 1 week — scheduled events barely move
   trading_ttl_hours: 6           # price/volume
+  scan_ttl_minutes: 30           # Trading Scanner's finished scan (read once at app start)
+  scan_refresh_min_age_minutes: 15  # "Refresh data" re-downloads prices older than this
+  scan_max_missing_pct: 5        # a scan missing prices for more than this % of tickers is not cached
   fundamentals_ttl_hours: 168    # 1 week
   governance_ttl_hours: 168
   catalysts_ttl_hours: 12        # news — refresh often
@@ -43,6 +46,7 @@ trading:
       base_window: 7                  # weeks
       ema_span: 4
       slow_ema_span: 40
+      breakout_volume_multiple: 1.3   # latest week's volume vs. the average of the base_window weeks before it
     liquidity:
       min_avg_volume_10d: 350000      # same share-count floor, averaged over `window_days` weeks instead of days
       window_days: 2
@@ -138,6 +142,10 @@ trading:
         final_leg_max_pct: 10.0              # flag-itself tight+VDU gate (rule 4)
         final_leg_vdu_max_ratio_pct: 50.0
         breakout_volume_multiple: 1.4
+  # Pivot/breakout (indicators.find_pivot_breakout) on daily bars; the windows
+  # are that function's own defaults.
+  pivot:
+    breakout_volume_multiple: 1.3
   # Stage 1 — Liquidity Filter: minimum tradability gate, checked before the
   # trend template even runs. Screens out illiquid names prone to wide
   # spreads / slippage on entry-exit.

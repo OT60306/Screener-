@@ -39,9 +39,10 @@ import pandas as pd
 from src.trading import indicators as ind
 
 
-def detect_double_bottom(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
+def detect_double_bottom(df: pd.DataFrame, cfg: Optional[dict] = None, last_bar_open: bool = False) -> dict:
     """Same no-look-ahead convention as the other detectors: pass `df`
-    truncated to the bar being evaluated."""
+    truncated to the bar being evaluated.
+    `last_bar_open`: the last bar is still trading — volume dry-up skips it."""
     cfg = cfg or {}
     lookback_bars = cfg.get("lookback_bars", 200)
     zigzag_pct = cfg.get("zigzag_pct_threshold", 10.0)
@@ -110,7 +111,7 @@ def detect_double_bottom(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
 
     low2_df_idx = low2["idx"] + offset
     final_leg = ind.final_leg_readiness(
-        df, low2_df_idx, len(df) - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio,
+        df, low2_df_idx, len(df) - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio, last_bar_open,
     )
     if final_leg["is_ready"] is False:
         quality_flags.append(

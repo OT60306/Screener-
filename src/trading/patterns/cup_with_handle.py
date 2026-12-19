@@ -59,7 +59,7 @@ import pandas as pd
 from src.trading import indicators as ind
 
 
-def detect_cup_with_handle(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
+def detect_cup_with_handle(df: pd.DataFrame, cfg: Optional[dict] = None, last_bar_open: bool = False) -> dict:
     """Scans the trailing `lookback_bars` for the most recent valid cup (and
     handle, if one has formed) as of the LAST bar in `df` — callers doing a
     walk-forward backtest must pass a `df` truncated to the bar being
@@ -69,7 +69,8 @@ def detect_cup_with_handle(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict
     Returns {"found": False} if nothing qualifies, otherwise a dict with
     the cup/handle geometry, pivot price, breakout state, and a
     `quality_flags` list of non-fatal warnings (e.g. "cup deeper than ideal",
-    "no handle yet — still forming")."""
+    "no handle yet — still forming").
+    `last_bar_open`: the last bar is still trading — volume dry-up skips it."""
     cfg = cfg or {}
     lookback_bars = cfg.get("lookback_bars", 340)
     zigzag_pct = cfg.get("zigzag_pct_threshold", 12.0)
@@ -157,7 +158,7 @@ def detect_cup_with_handle(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict
     # once so both branches below (handle found / still no handle) share it.
     final_leg = ind.final_leg_readiness(
         df, right_high_idx, len(df) - 1,
-        handle_final_leg_max_pct, handle_vdu_ma_window, handle_final_leg_vdu_max_ratio,
+        handle_final_leg_max_pct, handle_vdu_ma_window, handle_final_leg_vdu_max_ratio, last_bar_open,
     )
 
     if handle_low_swing is not None:
@@ -173,7 +174,8 @@ def detect_cup_with_handle(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict
         # the rim until the actual breakout is the whole point of the pattern.
         pivot_price = c["price"]
         handle_duration_bars = (len(df) - 1) - right_high_idx
-        vdu = ind.segment_vdu(df, right_high_idx, len(df) - 1, handle_vdu_ma_window, handle_vdu_max_ratio)
+        vdu = ind.segment_vdu(df, right_high_idx, len(df) - 1, handle_vdu_ma_window, handle_vdu_max_ratio,
+                              last_bar_open)
 
         if handle_depth_pct is not None and handle_depth_pct > handle_max_depth:
             quality_flags.append(f"handle too deep ({handle_depth_pct:.1f}% > {handle_max_depth:.0f}%)")

@@ -10,6 +10,7 @@ from src.common.format import fmt, fmt_pct, fmt_mixed, render_kv_rows, stage_hea
 from src.common.stage_cycle_view import SLOPE_TEXT, render_weekly_reads
 from src.market.stage_cycle import STAGE_NAMES
 from src.trading.report import scan_universe, stock_detail
+from src.trading.scan_cache import get_scan, refresh
 from src.trading.screen_tables import benchmark_status, build_tables, detail_tickers
 
 TIMEFRAME = "week"  # this page is weekly-only
@@ -22,8 +23,13 @@ st.caption(
     "**Weekly timeframe** — the Trend Template (10/30/40-week SMAs), breakout, VDU, VCP and patterns are all read "
     "on weekly bars (week ending Friday). RS Rating is still a 12-month performance rank from daily data, and "
     "CANSLIM's own price/volume checks also use daily data. During a trading week, the latest bar covers only the "
-    "days traded so far."
+    "days traded so far: price reads use it, while volume dry-up (VDU) and average volume use completed weeks only."
 )
+
+cache_cfg = cfg.get("cache", {})
+pivot_cfg = cfg.get("trading", {}).get("weekly", {}).get("pivot", {})
+breakout_rule = (f"a close above the highest high of the {pivot_cfg.get('base_window')} weeks before this one, on "
+                 f"volume over {pivot_cfg.get('breakout_volume_multiple')}x those weeks' average")
 
 universe = load_universe(cfg.get("universe_file", "data/universe.csv"))
 broad_market = get_broad_market_universe()  # full S&P 500 + NASDAQ-100, cached ~30 days
@@ -38,12 +44,32 @@ min_avg_volume_10d = cfg.get("trading", {}).get("weekly", {}).get("liquidity", {
 st.caption(
     f"Scanning {len(scan_pool)} tickers — {len(universe)}-ticker watchlist merged with the full "
     f"S&P 500 + NASDAQ-100 ({len(broad_market)} tickers, deduplicated). **Stage 1 — Liquidity Filter:** "
-    f"average weekly volume over the last 2 weeks > {min_avg_volume_10d:,.0f} shares (required for all three tables). First run fetches price history for "
-    f"every ticker (a few minutes); each is cached for 6 hours after that."
+    f"average weekly volume over the last 2 completed weeks > {min_avg_volume_10d:,.0f} shares (required for all three tables). First run fetches price history for "
+    f"every ticker (a few minutes); prices are then kept for {cache_cfg.get('trading_ttl_hours')} hours and the "
+    f"finished scan for {cache_cfg.get('scan_ttl_minutes')} minutes."
 )
 
+scan_info, refresh_col = st.columns([4, 1])
+if refresh_col.button("Refresh data", help="Downloads prices older than "
+                      f"{cache_cfg.get('scan_refresh_min_age_minutes')} minutes again, then rescans."):
+    with st.spinner("Downloading prices..."):
+        refresh(scan_pool, cfg)
+
 with st.spinner(f"Scanning {len(scan_pool)} tickers on weekly bars — first run can take a few minutes, then it's cached..."):
-    results = scan_universe(scan_pool, cfg, TIMEFRAME)
+    scan = get_scan(scan_pool, cfg, TIMEFRAME)
+results = scan["results"]
+
+def _time_text(ts):
+    """New York time, plus the viewer's own zone when the browser reports one."""
+    if ts is None:
+        return "n/a"
+    text, zone = f"{ts.tz_convert('America/New_York'):%Y-%m-%d %H:%M} New York", st.context.timezone
+    return text if zone in (None, "", "America/New_York") else f"{text} / {ts.tz_convert(zone):%Y-%m-%d %H:%M} {zone}"
+
+scan_info.caption(f"Scanned at {_time_text(scan['scanned_at'])} · oldest prices downloaded {_time_text(scan['prices_from'])}")
+if scan["degraded"] == "prices":
+    st.warning("Price data is missing for many tickers, so these tables are incomplete. This scan is not kept: "
+               "every change on the page rescans until prices are back.")
 
 tables = build_tables(results, rs_rating_display_min)
 benchmark, bench_status = cfg.get("benchmark_ticker", "SPY"), benchmark_status(results)
@@ -124,7 +150,7 @@ if search_query:
     search_result = results[results["ticker"] == search_query]
     if search_result.empty:
         with st.spinner(f"Scanning {search_query}..."):
-            search_result = scan_universe([search_query], cfg, TIMEFRAME)
+            search_result = scan_universe([search_query], cfg, TIMEFRAME, broad_returns=scan["broad_returns"])
     if search_result.empty or isinstance(search_result.iloc[0].get("error"), str):
         st.warning(f"Could not find price data for \"{search_query}\" — check the ticker symbol.")
     else:
@@ -152,6 +178,12 @@ else:
 st.subheader(f"2. Minervini ({len(tables['minervini'])})")
 st.caption(f"Liquidity pass and RS Rating > {rs_rating_display_min}, ranked by Match % > VDU > Patterns detected. "
            "Stage and Mansfield RS are shown for reference only.")
+vdu_weeks = results["vdu_week"].value_counts() if "vdu_week" in results.columns else pd.Series(dtype=int)
+if not vdu_weeks.empty:
+    others = int(vdu_weeks.iloc[1:].sum())
+    st.caption(f"**VDU** = volume of the last completed week (ending {vdu_weeks.index[0]}"
+               + (f"; an earlier or later week for {others} tickers" if others else "")
+               + f") vs. the 10 completed weeks' average. **Breakout** = {breakout_rule}.")
 if tables["fallback"] == "liquidity":
     st.warning("No tickers currently pass Stage 1 liquidity. Showing the ranked list without that filter instead.")
 elif tables["fallback"] == "rs":
@@ -185,7 +217,7 @@ else:
     # keyed on the default so a new search or ?ticker= moves the selection
     selected = st.selectbox("Choose a stock", ticker_list, index=default_idx, key=f"detail_{default_ticker}")
 
-    detail = stock_detail(selected, cfg, TIMEFRAME)
+    detail = stock_detail(selected, cfg, TIMEFRAME, broad_returns=scan["broad_returns"])
     if detail.get("error"):
         st.warning(detail["error"])
     else:
@@ -203,7 +235,7 @@ else:
 
             liquidity = detail.get("stage1_liquidity", {})
             stage_header("Stage 1 — Liquidity Filter", liquidity.get("passed"))
-            st.metric("Avg weekly volume (last 2 weeks)", fmt(liquidity.get("avg_volume_10d"), 0))
+            st.metric("Avg weekly volume (last 2 completed weeks)", fmt(liquidity.get("avg_volume_10d"), 0))
             st.caption(f"Required: > {fmt(liquidity.get('min_required'), 0)} shares per week")
 
             stage2_pass = detail["trend_template"]["match_pct"] >= min_match
@@ -218,11 +250,14 @@ else:
                 st.metric("Pivot / entry level", fmt(pivot['pivot_price'], 2))
                 st.markdown(status_badge_html(pivot.get("breakout"), "Breakout", "Not broken out yet", "n/a"),
                             unsafe_allow_html=True)
+                st.caption(f"Breakout = {breakout_rule}."
+                           + (" This week is still open: its volume is only what has traded so far, so a breakout may "
+                              "be confirmed later in the week." if detail["week_open"] else ""))
             vdu = entry.get("volume_dry_up", {})
             st.metric("Volume Dry-Up (VDU)", fmt_pct(vdu.get("ratio_pct"), 2))
             st.markdown(status_badge_html(vdu.get("is_vdu")), unsafe_allow_html=True)
-            st.caption("VDU = latest week's volume vs. 10-week avg volume; pass at ≤ 70%, confirming supply "
-                       "has dried up ahead of a breakout/pocket pivot.")
+            st.caption(f"VDU = volume of the last completed week (ending {detail['vdu_week'] or 'n/a'}) vs. the 10 completed "
+                       "weeks' average; pass at ≤ 70%, confirming supply has dried up ahead of a breakout/pocket pivot.")
             pv_confirmed = entry.get("pocket_pivot_volume_confirmed")
             st.caption(f"Pocket-pivot / up-on-volume confirmed: {fmt_mixed(pv_confirmed)}")
 
@@ -275,8 +310,8 @@ else:
                 final_vdu = vcp.get("final_contraction_vdu", {})
                 st.metric("Final-contraction VDU", fmt_pct(final_vdu.get("ratio_pct"), 2))
                 st.markdown(status_badge_html(final_vdu.get("is_vdu")), unsafe_allow_html=True)
-                st.caption("Volume during the LAST wave specifically vs. 10-week average — pass at ≤ 50% "
-                           "(stricter than the general Stage 4 VDU above, which reads only the latest week).")
+                st.caption("Volume during the LAST wave specifically vs. the last 10 completed weeks' average — pass at ≤ 50% "
+                           "(stricter than the general Stage 4 VDU above, which reads only the last completed week).")
 
                 vcp_pivot = vcp.get("pivot_price")
                 if vcp_pivot is not None:

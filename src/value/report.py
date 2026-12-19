@@ -58,7 +58,7 @@ def build_stock_health_report(ticker: str, cfg: dict, news_fn=None) -> dict:
     jitta_proxy = compute_jitta_score_proxy(fundamental, historical)
     historical["jitta_score_proxy"] = jitta_proxy
 
-    pivot = find_pivot_breakout(df) if df is not None and not df.empty else {}
+    pivot = find_pivot_breakout(df, **cfg.get("trading", {}).get("pivot", {})) if df is not None and not df.empty else {}
 
     return {
         "ticker": ticker,

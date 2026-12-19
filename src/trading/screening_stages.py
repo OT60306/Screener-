@@ -38,16 +38,19 @@ def stage1_liquidity(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
     }
 
 
-def stage4_entry_trigger(df: pd.DataFrame, pivot_info: dict, cfg: Optional[dict] = None) -> dict:
+def stage4_entry_trigger(
+    df: pd.DataFrame, pivot_info: dict, cfg: Optional[dict] = None, last_bar_open: bool = False
+) -> dict:
     """Entry-trigger checks: the existing pivot/breakout detector plus the
     new Volume Dry-Up confirmation and the existing up-on-volume ('pocket
-    pivot' style) confirmation — grouped together as the Stage 4 read."""
+    pivot' style) confirmation — grouped together as the Stage 4 read.
+    `last_bar_open`: VDU reads completed bars only; the rest stays live."""
     cfg = cfg or {}
     recent_window = cfg.get("vdu_recent_window_days", 5)
     ma_window = cfg.get("vdu_ma_window_days", 50)
     max_ratio_pct = cfg.get("vdu_max_ratio_pct", 70.0)
 
-    vdu = ind.volume_dry_up(df, recent_window, ma_window, max_ratio_pct)
+    vdu = ind.volume_dry_up(ind.completed_bars(df, last_bar_open), recent_window, ma_window, max_ratio_pct)
     volume_confirmed = ind.volume_confirms_move(df)
 
     return {

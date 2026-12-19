@@ -66,6 +66,7 @@ from typing import Optional
 
 import pandas as pd
 
+from src.trading.indicators import completed_bars as _completed_bars
 from src.trading.indicators import find_swings as _find_swings
 from src.trading.indicators import date_str as _date_str
 
@@ -251,7 +252,10 @@ def vcp_analysis(
     benchmark_df: Optional[pd.DataFrame],
     rs_value: Optional[float],
     cfg: Optional[dict] = None,
+    last_bar_open: bool = False,
 ) -> dict:
+    """`last_bar_open`: df's last bar is still trading, so the final-contraction
+    VDU leaves it out; price reads and breakout volume still use it."""
     cfg = cfg or {}
     lookback_days = cfg.get("lookback_days", 130)
     zigzag_pct_threshold = cfg.get("zigzag_pct_threshold", 8.0)
@@ -286,7 +290,7 @@ def vcp_analysis(
     tightening = is_progressive_tightening(contractions, tightening_tolerance_pct)
     count_validation = classify_contraction_count(contractions, standard_max_count, loose_count_threshold)
     tightness = final_contraction_tightness(contractions, final_tight_max_pct, final_ideal_max_pct)
-    vdu = final_contraction_vdu(window_df, contractions, vdu_ma_window, vdu_max_ratio_pct)
+    vdu = final_contraction_vdu(_completed_bars(window_df, last_bar_open), contractions, vdu_ma_window, vdu_max_ratio_pct)
 
     pivot_price = contractions[-1]["high"] if contractions else None
     latest_close = float(df["Close"].iloc[-1])

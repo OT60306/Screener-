@@ -48,7 +48,9 @@ PATTERN_SHORT_LABELS = {
 }
 
 
-def detect_all_patterns(df: pd.DataFrame, trading_cfg: dict, timeframe: str = "day") -> dict:
+def detect_all_patterns(
+    df: pd.DataFrame, trading_cfg: dict, timeframe: str = "day", last_bar_open: bool = False
+) -> dict:
     """Returns {pattern_name: {**detector_result, "backtest_reference": {...}}}
     for every pattern in SUPPLEMENTARY_PATTERNS. `trading_cfg` is the full
     `cfg["trading"]` dict — this pulls each pattern's day/week config the
@@ -62,13 +64,15 @@ def detect_all_patterns(df: pd.DataFrame, trading_cfg: dict, timeframe: str = "d
     out = {}
     for name, fn in SUPPLEMENTARY_PATTERNS.items():
         pattern_cfg = patterns_root.get(name, {})
-        result = fn(df, pattern_cfg)
+        result = fn(df, pattern_cfg, last_bar_open)
         result["backtest_reference"] = BACKTEST_REFERENCE.get(name)
         out[name] = result
     return out
 
 
-def detected_pattern_short_labels(df: pd.DataFrame, trading_cfg: dict, timeframe: str = "day") -> str:
+def detected_pattern_short_labels(
+    df: pd.DataFrame, trading_cfg: dict, timeframe: str = "day", last_bar_open: bool = False
+) -> str:
     """Compact "Cup, Flat Base"-style string of every pattern currently
     detected (found=True, regardless of breakout state) — for the bulk scan
     table's "Patterns" column. Returns "-" when nothing is detected.
@@ -82,7 +86,7 @@ def detected_pattern_short_labels(df: pd.DataFrame, trading_cfg: dict, timeframe
     squeeze before breakout rather than a base still working through it. This
     is still purely descriptive: it does NOT filter or reorder anything, same
     as every other pattern signal here (see module docstring)."""
-    results = detect_all_patterns(df, trading_cfg, timeframe)
+    results = detect_all_patterns(df, trading_cfg, timeframe, last_bar_open)
     labels = []
     for name, r in results.items():
         if not r.get("found"):

@@ -35,9 +35,10 @@ import pandas as pd
 from src.trading import indicators as ind
 
 
-def detect_high_tight_flag(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
+def detect_high_tight_flag(df: pd.DataFrame, cfg: Optional[dict] = None, last_bar_open: bool = False) -> dict:
     """Same no-look-ahead convention as the other detectors here: pass `df`
-    truncated to the bar being evaluated."""
+    truncated to the bar being evaluated.
+    `last_bar_open`: the last bar is still trading — volume dry-up skips it."""
     cfg = cfg or {}
     lookback_bars = cfg.get("lookback_bars", 60)
     zigzag_pct = cfg.get("zigzag_pct_threshold", 15.0)
@@ -109,7 +110,7 @@ def detect_high_tight_flag(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict
     quality_flags = []
     pole_high_idx = best["pole_high"]["idx"] + offset
     final_leg = ind.final_leg_readiness(
-        df, pole_high_idx, len(df) - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio,
+        df, pole_high_idx, len(df) - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio, last_bar_open,
     )
     if final_leg["is_ready"] is False:
         quality_flags.append(

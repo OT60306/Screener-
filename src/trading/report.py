@@ -5,6 +5,7 @@ the ranked table Page 2 displays (and the per-ticker detail view).
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import pandas as pd
@@ -23,7 +24,10 @@ from src.trading.patterns.detect_all import detect_all_patterns, detected_patter
 
 
 def _weighted_returns_for(tickers: list[str]) -> dict[str, float]:
-    price_data = get_price_histories(tickers)
+    return _weighted_returns(get_price_histories(tickers))
+
+
+def _weighted_returns(price_data: dict[str, Optional[pd.DataFrame]]) -> dict[str, float]:
     weighted_returns = {}
     for t, df in price_data.items():
         if df is None or df.empty:
@@ -50,7 +54,17 @@ def _broad_market_weighted_returns() -> dict[str, float]:
     return _weighted_returns_for(get_broad_market_universe())
 
 
-def _rs_ratings_for(tickers: list[str], cfg: dict) -> dict[str, float]:
+def broad_returns_from(price_data: dict[str, Optional[pd.DataFrame]]) -> dict[str, float]:
+    """Same as _broad_market_weighted_returns, but reusing daily prices the
+    caller already loaded instead of reading every ticker a second time."""
+    broad = get_broad_market_universe()
+    loaded = {**price_data, **get_price_histories([t for t in broad if t not in price_data])}
+    return _weighted_returns({t: loaded[t] for t in broad})
+
+
+def _rs_ratings_for(
+    tickers: list[str], cfg: dict, broad_returns: Optional[dict[str, float]] = None
+) -> dict[str, float]:
     """RS Rating must be a percentile rank against a broad market cross-
     section, not just whatever small watchlist is being scanned — ranking a
     handful of already-strong momentum names only against each other
@@ -59,7 +73,8 @@ def _rs_ratings_for(tickers: list[str], cfg: dict) -> dict[str, float]:
     market). This ranks `tickers` within the union of `tickers` and the full
     S&P 500 + NASDAQ-100 constituent list (see src/common/market_index.py) —
     the broadest free cross-section available without a paid data feed."""
-    broad_returns = _broad_market_weighted_returns()
+    if broad_returns is None:
+        broad_returns = _broad_market_weighted_returns()
     extra_tickers = [t for t in tickers if t not in broad_returns]
     extra_returns = _weighted_returns_for(extra_tickers) if extra_tickers else {}
     all_returns = {**broad_returns, **extra_returns}
@@ -81,27 +96,53 @@ def _resolve_timeframe_cfg(trading_cfg: dict, timeframe: str) -> dict:
         weekly = _weekly_overrides(trading_cfg)
         return {
             "trend_cfg": weekly.get("trend_template", {}),
-            "pivot_cfg": weekly.get("pivot", {}),
+            "pivot_cfg": weekly.get("pivot", trading_cfg.get("pivot", {})),
             "liquidity_cfg": weekly.get("liquidity", trading_cfg.get("liquidity", {})),
             "entry_trigger_cfg": weekly.get("entry_trigger", trading_cfg.get("entry_trigger", {})),
             "vcp_cfg": weekly.get("vcp", trading_cfg.get("vcp", {})),
         }
     return {
         "trend_cfg": trading_cfg.get("trend_template", {}),
-        "pivot_cfg": {},
+        "pivot_cfg": trading_cfg.get("pivot", {}),
         "liquidity_cfg": trading_cfg.get("liquidity", {}),
         "entry_trigger_cfg": trading_cfg.get("entry_trigger", {}),
         "vcp_cfg": trading_cfg.get("vcp", {}),
     }
 
 
-def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str = "day") -> pd.DataFrame:
+def _bars(daily_df: Optional[pd.DataFrame], timeframe: str) -> tuple[Optional[pd.DataFrame], bool]:
+    """(bars for the timeframe, whether the last one is a still-open week).
+    Judged at the time the prices were fetched, not now: Friday-midday prices
+    read from cache after the close still hold only part of Friday's volume.
+    Day mode never flags its last bar."""
+    if timeframe != "week":
+        return daily_df, False
+    df = ind.resample_weekly(daily_df)
+    if df is None or df.empty:
+        return df, False
+    fetched_at = daily_df.attrs.get("fetched_at")
+    return df, ind.is_week_open(df.index[-1], fetched_at if fetched_at is not None else pd.Timestamp.now(tz="UTC"))
+
+
+def _vdu_week(df: pd.DataFrame, last_bar_open: bool) -> Optional[str]:
+    """Week-ending date of the bar VDU reads as "the latest week"."""
+    done = ind.completed_bars(df, last_bar_open)
+    return None if done.empty else ind.date_str(done.index[-1])
+
+
+def scan_universe(
+    tickers: list[str], cfg: Optional[dict] = None, timeframe: str = "day",
+    price_data: Optional[dict[str, Optional[pd.DataFrame]]] = None,
+    broad_returns: Optional[dict[str, float]] = None,
+) -> pd.DataFrame:
     """`timeframe`: 'day' (default) or 'week' — resamples every fetched price
     series to weekly bars and swaps in config.yaml's trading.weekly windows
     before running the same Trend Template/VCP/Stage 1/4 pipeline. RS Rating
     always ranks off daily data regardless of timeframe (see config.yaml).
     'week' rows also carry the weekly_reads columns; 'day' rows
-    don't, so scan_export.py's JSON schema is unaffected by them."""
+    don't, so scan_export.py's JSON schema is unaffected by them.
+    `price_data` (daily, by ticker) and `broad_returns` (broad_returns_from)
+    let a caller that already has them skip loading them again."""
     cfg = cfg or {}
     trading_cfg = cfg.get("trading", {})
     rs_min = trading_cfg.get("rs_rating_min", 70)
@@ -109,29 +150,27 @@ def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str
     trend_cfg, pivot_cfg = tf_cfg["trend_cfg"], tf_cfg["pivot_cfg"]
     liquidity_cfg, entry_trigger_cfg, vcp_cfg = tf_cfg["liquidity_cfg"], tf_cfg["entry_trigger_cfg"], tf_cfg["vcp_cfg"]
 
-    price_data = get_price_histories(tickers)
-    rs_ratings = _rs_ratings_for(tickers, cfg)
-    benchmark_df = get_price_history(cfg.get("benchmark_ticker", "SPY"))
-    if timeframe == "week":
-        price_data = {t: ind.resample_weekly(d) for t, d in price_data.items()}
-        benchmark_df = ind.resample_weekly(benchmark_df)
+    if price_data is None:
+        price_data = get_price_histories(tickers)
+    rs_ratings = _rs_ratings_for(tickers, cfg, broad_returns)
+    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY")), timeframe)
 
     index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe)
 
     rows = []
     for t in tickers:
-        df = price_data.get(t)
+        df, last_bar_open = _bars(price_data.get(t), timeframe)
         if df is None or df.empty:
             rows.append({"ticker": t, "match_pct": None, "rs_rating": None, "error": "no price data", "patterns": "-"})
             continue
 
         rs_value = rs_ratings.get(t)
         trend_result = tt.evaluate_all(df, rs_value, {**trend_cfg, "rs_rating_min": rs_min})
-        pivot_info = ind.find_pivot_breakout(df, **pivot_cfg) if pivot_cfg else ind.find_pivot_breakout(df)
-        liquidity = stage1_liquidity(df, liquidity_cfg)
-        entry_trigger = stage4_entry_trigger(df, pivot_info, entry_trigger_cfg)
-        vcp = vcp_analysis(df, benchmark_df, rs_value, vcp_cfg)
-        patterns_label = detected_pattern_short_labels(df, trading_cfg, timeframe)
+        pivot_info = ind.find_pivot_breakout(df, **pivot_cfg)
+        liquidity = stage1_liquidity(ind.completed_bars(df, last_bar_open), liquidity_cfg)
+        entry_trigger = stage4_entry_trigger(df, pivot_info, entry_trigger_cfg, last_bar_open)
+        vcp = vcp_analysis(df, benchmark_df, rs_value, vcp_cfg, last_bar_open)
+        patterns_label = detected_pattern_short_labels(df, trading_cfg, timeframe, last_bar_open)
 
         rows.append(
             {
@@ -157,7 +196,8 @@ def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str
                 "vcp_rs_line_new_high": vcp["rs_line_new_high"],
                 "vcp_market_leader": vcp["market_leader"],
                 "patterns": patterns_label,
-                **(scan_columns(weekly_reads(df, benchmark_df, cfg)) if timeframe == "week" else {}),
+                **({"vdu_week": _vdu_week(df, last_bar_open), **scan_columns(weekly_reads(df, benchmark_df, cfg))}
+                   if timeframe == "week" else {}),
             }
         )
 
@@ -167,7 +207,10 @@ def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str
     return out.reset_index(drop=True)
 
 
-def stock_detail(ticker: str, cfg: Optional[dict] = None, timeframe: str = "day") -> dict:
+def stock_detail(
+    ticker: str, cfg: Optional[dict] = None, timeframe: str = "day",
+    broad_returns: Optional[dict[str, float]] = None,
+) -> dict:
     """Full detail for Page 2's per-stock drill-down (and reused by Page 3's
     entry-timing section). `timeframe`: 'day' or 'week' — see scan_universe.
     CANSLIM (fundamentals-driven + a daily up-on-volume check) always reads
@@ -182,15 +225,18 @@ def stock_detail(ticker: str, cfg: Optional[dict] = None, timeframe: str = "day"
     daily_df = get_price_history(ticker)
     if daily_df is None or daily_df.empty:
         return {"ticker": ticker, "error": "no price data"}
-    df = ind.resample_weekly(daily_df) if timeframe == "week" else daily_df
+    df, last_bar_open = _bars(daily_df, timeframe)
     if df is None or df.empty:
         return {"ticker": ticker, "error": "no price data"}
 
-    info = get_info(ticker)
-    stmts = get_financial_statements(ticker)
-    quarterly_income_stmt = get_quarterly_income_statement(ticker)
+    # independent network reads (each cached for a week, never raising)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        info_f = executor.submit(get_info, ticker)
+        stmts_f = executor.submit(get_financial_statements, ticker)
+        quarterly_f = executor.submit(get_quarterly_income_statement, ticker)
+    info, stmts, quarterly_income_stmt = info_f.result(), stmts_f.result(), quarterly_f.result()
     wr = ind.weighted_return(daily_df)
-    rs_value = _rs_ratings_for([ticker], cfg).get(ticker)
+    rs_value = _rs_ratings_for([ticker], cfg, broad_returns).get(ticker)
 
     trend_result = tt.evaluate_all(df, rs_value, {**trend_cfg, "rs_rating_min": rs_min})
     index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe)
@@ -198,14 +244,12 @@ def stock_detail(ticker: str, cfg: Optional[dict] = None, timeframe: str = "day"
         daily_df, stmts.get("income_stmt", []), info, rs_value, index_trend,
         quarterly_income_stmt_records=quarterly_income_stmt,
     )
-    pivot_info = ind.find_pivot_breakout(df, **pivot_cfg) if pivot_cfg else ind.find_pivot_breakout(df)
-    liquidity = stage1_liquidity(df, liquidity_cfg)
-    entry_trigger = stage4_entry_trigger(df, pivot_info, entry_trigger_cfg)
-    benchmark_df = get_price_history(cfg.get("benchmark_ticker", "SPY"))
-    if timeframe == "week":
-        benchmark_df = ind.resample_weekly(benchmark_df)
-    vcp = vcp_analysis(df, benchmark_df, rs_value, vcp_cfg)
-    patterns = detect_all_patterns(df, trading_cfg, timeframe)
+    pivot_info = ind.find_pivot_breakout(df, **pivot_cfg)
+    liquidity = stage1_liquidity(ind.completed_bars(df, last_bar_open), liquidity_cfg)
+    entry_trigger = stage4_entry_trigger(df, pivot_info, entry_trigger_cfg, last_bar_open)
+    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY")), timeframe)
+    vcp = vcp_analysis(df, benchmark_df, rs_value, vcp_cfg, last_bar_open)
+    patterns = detect_all_patterns(df, trading_cfg, timeframe, last_bar_open)
 
     return {
         "ticker": ticker,
@@ -219,5 +263,7 @@ def stock_detail(ticker: str, cfg: Optional[dict] = None, timeframe: str = "day"
         "stage4_entry_trigger": entry_trigger,
         "vcp": vcp,
         "patterns": patterns,
+        "vdu_week": _vdu_week(df, last_bar_open) if timeframe == "week" else None,
+        "week_open": last_bar_open,
         "weekly_reads": weekly_reads(df, benchmark_df, cfg) if timeframe == "week" else None,
     }

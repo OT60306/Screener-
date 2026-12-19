@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from typing import Optional
 
 import pandas as pd
 import yfinance as yf
 
-from src.common.cache import cached_fetch
+from src.common.cache import cached_fetch, cached_fetch_with_time
 
 PRICE_HISTORY_PERIOD = "2y"  # enough for 200-day SMA + lookback checks
 
@@ -29,9 +30,17 @@ def _retry(fn, attempts: int = 3, base_delay: float = 1.0):
     raise last_exc
 
 
+@lru_cache(maxsize=64)
+def _parse_dates(dates: tuple) -> pd.DatetimeIndex:
+    """Memoized: nearly every ticker shares the same trading dates, and parsing
+    them was half the cost of loading a cached price file."""
+    return pd.DatetimeIndex(pd.to_datetime(pd.Series(dates), utc=True), name="Date")
+
+
 def get_price_history(ticker: str, ttl_hours: float = 6) -> Optional[pd.DataFrame]:
     """Daily OHLCV history. Returns None (never raises) if unavailable, so a
-    bad ticker never crashes a batch scan."""
+    bad ticker never crashes a batch scan. `df.attrs["fetched_at"]` is when the
+    prices were downloaded, which can be hours before now (cache)."""
 
     def fetch():
         df = _retry(lambda: yf.Ticker(ticker).history(period=PRICE_HISTORY_PERIOD))
@@ -47,11 +56,11 @@ def get_price_history(ticker: str, ttl_hours: float = 6) -> Optional[pd.DataFram
         return df.reset_index().to_dict(orient="list")
 
     try:
-        raw, _fresh = cached_fetch("trading", f"price_{ticker}", ttl_hours, fetch)
+        raw, _fresh, fetched_at = cached_fetch_with_time("trading", f"price_{ticker}", ttl_hours, fetch)
         df = pd.DataFrame(raw)
         if "Date" in df.columns:
-            df["Date"] = pd.to_datetime(df["Date"], utc=True)
-            df = df.set_index("Date")
+            df.index = _parse_dates(tuple(df.pop("Date")))
+        df.attrs["fetched_at"] = pd.Timestamp(fetched_at, unit="s", tz="UTC")
         return df
     except Exception:
         return None

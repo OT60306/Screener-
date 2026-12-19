@@ -29,14 +29,15 @@ def find_swings(df: pd.DataFrame, pct_threshold: float = 5.0) -> list[dict]:
     n = len(df)
     if n == 0:
         return []
-    highs, lows = df["High"], df["Low"]
+    # plain arrays: per-element .iloc here was the scan's biggest hot spot
+    highs, lows = df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float)
 
     swings: list[dict] = []
     looking_for_high = True
-    ext_idx, ext_price = 0, float(highs.iloc[0])
+    ext_idx, ext_price = 0, float(highs[0])
 
     for i in range(1, n):
-        hi, lo = float(highs.iloc[i]), float(lows.iloc[i])
+        hi, lo = float(highs[i]), float(lows[i])
         if looking_for_high:
             if hi > ext_price:
                 ext_idx, ext_price = i, hi
@@ -68,9 +69,44 @@ def resample_weekly(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     weeks the same way a day-count window reads as days on the daily df."""
     if df is None or df.empty:
         return None
-    agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
-    weekly = df.resample("W-FRI").agg(agg).dropna(subset=["Close"])
-    return weekly
+    columns = ["Open", "High", "Low", "Close", "Volume"]
+    if (
+        not isinstance(df.index, pd.DatetimeIndex) or not df.index.is_monotonic_increasing
+        or df[columns].isna().to_numpy().any()
+    ):
+        agg = dict(zip(columns, ("first", "max", "min", "last", "sum")))
+        return df.resample("W-FRI").agg(agg).dropna(subset=["Close"])
+
+    # Same result as the resample above for clean data, ~10x faster — this runs
+    # once per ticker in a ~500-ticker scan.
+    days = df.index.normalize()
+    weeks = days + pd.to_timedelta((4 - days.weekday) % 7, unit="D")
+    starts = np.flatnonzero(np.r_[True, weeks[1:] != weeks[:-1]])
+    ends = np.r_[starts[1:], len(df)] - 1
+    o, h, l, c, v = (df[col].to_numpy() for col in columns)
+    return pd.DataFrame(
+        {"Open": o[starts], "High": np.maximum.reduceat(h, starts), "Low": np.minimum.reduceat(l, starts),
+         "Close": c[ends], "Volume": np.add.reduceat(v, starts)},
+        index=weeks[starts].rename(df.index.name),
+    )
+
+
+MARKET_TZ = "America/New_York"
+
+
+def is_week_open(week_ending: pd.Timestamp, now: pd.Timestamp) -> bool:
+    """Whether the weekly bar labelled `week_ending` (its Friday) is still
+    trading at `now` (tz-aware): true until Friday 16:00 New York time. There
+    is no holiday calendar, so a week that really ended on a Thursday counts as
+    open until that Friday 16:00 — late, never early."""
+    friday_close = pd.Timestamp(f"{week_ending.date()} 16:00", tz=MARKET_TZ)
+    return bool(now < friday_close)
+
+
+def completed_bars(df: pd.DataFrame, last_bar_open: bool) -> pd.DataFrame:
+    """`df` without its last bar if that bar is still trading. For volume
+    averages: a part-week's volume is not comparable with full weeks'."""
+    return df.iloc[:-1] if last_bar_open else df
 
 
 def sma(df: pd.DataFrame, window: int) -> Optional[pd.Series]:
@@ -197,14 +233,18 @@ def volume_dry_up(
 
 
 def find_pivot_breakout(
-    df: pd.DataFrame, base_window: int = 35, ema_span: int = 21, slow_ema_span: int = 200
+    df: pd.DataFrame, base_window: int = 35, ema_span: int = 21, slow_ema_span: int = 200,
+    breakout_volume_multiple: float = 1.3,
 ) -> dict:
     """
     Simple pivot/breakout detector (Part 1 — entry timing overlay):
-    - 'pivot' = the high of the most recent consolidation base (a `base_window`
-      bar window where price has been range-bound relative to its own volatility)
-    - 'breakout' = True if the latest close clears the pivot on above-average
-      volume
+    - 'pivot' = the highest high of the `base_window` bars BEFORE the latest
+      one. The latest bar is the candidate breakout: if its own high counted,
+      its close could almost never clear the pivot
+    - 'breakout' = True if the latest close is strictly above the pivot on
+      volume over `breakout_volume_multiple` x the average of those same prior
+      bars. On a still-open bar that volume is what has traded so far, not a
+      projection, so a breakout can only be confirmed late
     `base_window`/`ema_span`/`slow_ema_span` are in the df's own bar unit — pass
     week-scaled values for a weekly df (see config.yaml's
     trading.weekly).
@@ -212,16 +252,16 @@ def find_pivot_breakout(
     EMA trend state — degrades to all-None fields if there isn't enough history.
     """
     result = {"pivot_price": None, "breakout": None, "ema_trend": None, "latest_close": None}
-    if not _has_enough_history(df, base_window + ema_span):
+    if not _has_enough_history(df, base_window + 1):
         return result
 
-    window = df.tail(base_window)
-    pivot_price = float(window["High"].max())
+    prior = df.iloc[-(base_window + 1):-1]
+    pivot_price = float(prior["High"].max())
     last_close = float(df["Close"].iloc[-1])
-    avg_vol = df["Volume"].tail(base_window).mean()
+    avg_vol = prior["Volume"].mean()
     last_vol = df["Volume"].iloc[-1]
 
-    breakout = bool(last_close >= pivot_price and last_vol > avg_vol * 1.3)
+    breakout = bool(last_close > pivot_price and last_vol > avg_vol * breakout_volume_multiple)
 
     e = ema(df, ema_span)
     e200 = ema(df, slow_ema_span) if _has_enough_history(df, slow_ema_span) else None
@@ -304,7 +344,10 @@ def breakout_state(
     }
 
 
-def segment_vdu(df: pd.DataFrame, seg_start_idx: int, seg_end_idx: int, ma_window: int, max_ratio_pct: float) -> dict:
+def segment_vdu(
+    df: pd.DataFrame, seg_start_idx: int, seg_end_idx: int, ma_window: int, max_ratio_pct: float,
+    last_bar_open: bool = False,
+) -> dict:
     """Average volume across [seg_start_idx, seg_end_idx] (df-local, inclusive)
     vs. the trailing `ma_window`-bar average ending at seg_end_idx. Same
     convention as `volume_dry_up` but for an arbitrary historical segment
@@ -312,7 +355,10 @@ def segment_vdu(df: pd.DataFrame, seg_start_idx: int, seg_end_idx: int, ma_windo
     over a handle, a post-low2 leg, or any other named segment rather than
     just "the last 5 days". Shared by cup_with_handle.py, double_bottom.py,
     and (via `final_leg_readiness` below) every other pattern detector that
-    needs a "was volume dry over this specific stretch" check."""
+    needs a "was volume dry over this specific stretch" check.
+    `last_bar_open`: leave df's still-trading last bar out of both averages."""
+    if last_bar_open and df is not None:
+        seg_end_idx = min(seg_end_idx, len(df) - 2)
     if df is None or df.empty or seg_end_idx < ma_window - 1 or seg_end_idx < seg_start_idx:
         return {"ratio_pct": None, "is_vdu": None}
     ma_vol = df["Volume"].iloc[max(0, seg_end_idx - ma_window + 1): seg_end_idx + 1].mean()
@@ -332,6 +378,7 @@ def final_leg_readiness(
     tight_max_pct: float = 10.0,
     vdu_ma_window: int = 50,
     vdu_max_ratio_pct: float = 50.0,
+    last_bar_open: bool = False,
 ) -> dict:
     """The "coiled spring right before breakout" check: the very last leg
     going into a breakout — VCP's final contraction, a cup's handle, or a
@@ -352,7 +399,8 @@ def final_leg_readiness(
     anything meaningful about its range or volume (a single quiet day can
     look "tight and dry" by pure chance), so segments shorter than
     `MIN_SEGMENT_BARS` return unknown rather than a possibly false-positive
-    is_ready=True."""
+    is_ready=True. With `last_bar_open` the range still includes the live bar
+    but volume doesn't, so the same minimum applies to the completed bars."""
     MIN_SEGMENT_BARS = 3
     not_enough = {
         "depth_pct": None, "is_tight": None,
@@ -369,7 +417,10 @@ def final_leg_readiness(
         return not_enough
     depth_pct = (seg_high - seg_low) / seg_high * 100
     is_tight = bool(depth_pct <= tight_max_pct)
-    vdu = segment_vdu(df, seg_start_idx, seg_end_idx, vdu_ma_window, vdu_max_ratio_pct)
+    if last_bar_open and min(seg_end_idx, len(df) - 2) - seg_start_idx + 1 < MIN_SEGMENT_BARS:
+        vdu = {"ratio_pct": None, "is_vdu": None}
+    else:
+        vdu = segment_vdu(df, seg_start_idx, seg_end_idx, vdu_ma_window, vdu_max_ratio_pct, last_bar_open)
     is_ready = bool(is_tight and vdu["is_vdu"]) if vdu["is_vdu"] is not None else None
     return {
         "depth_pct": round(depth_pct, 2),

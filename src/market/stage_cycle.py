@@ -36,7 +36,12 @@ from src.trading import indicators as ind
 def wma(series: pd.Series, window: int) -> pd.Series:
     """Linearly weighted MA: newest bar weight = window, oldest = 1."""
     weights = np.arange(1, window + 1, dtype=float)
-    return series.rolling(window).apply(lambda x: np.dot(x, weights) / weights.sum(), raw=True)
+    total = weights.sum()
+    values = series.to_numpy(dtype=float)
+    out = np.full(len(values), np.nan)
+    for i in range(window - 1, len(values)):
+        out[i] = np.dot(values[i - window + 1: i + 1], weights) / total
+    return pd.Series(out, index=series.index, name=series.name)
 
 
 def _run_length(flags: pd.Series) -> int:

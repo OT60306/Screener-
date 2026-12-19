@@ -32,17 +32,24 @@ def _path_for(namespace: str, key: str) -> Path:
     return d / f"{safe_key}.json"
 
 
-def get_cached(namespace: str, key: str, ttl_hours: float) -> Optional[Any]:
-    """Return cached value if present and not older than ttl_hours, else None."""
+def _read_payload(namespace: str, key: str) -> Optional[dict]:
     p = _path_for(namespace, key)
     if not p.exists():
         return None
     try:
-        payload = json.loads(p.read_text())
+        return json.loads(p.read_text())
     except (json.JSONDecodeError, OSError):
         return None
-    age_hours = (time.time() - payload.get("_cached_at", 0)) / 3600
-    if age_hours > ttl_hours:
+
+
+def _is_within_ttl(payload: dict, ttl_hours: float) -> bool:
+    return (time.time() - payload.get("_cached_at", 0)) / 3600 <= ttl_hours
+
+
+def get_cached(namespace: str, key: str, ttl_hours: float) -> Optional[Any]:
+    """Return cached value if present and not older than ttl_hours, else None."""
+    payload = _read_payload(namespace, key)
+    if payload is None or not _is_within_ttl(payload, ttl_hours):
         return None
     return payload.get("value")
 
@@ -50,14 +57,8 @@ def get_cached(namespace: str, key: str, ttl_hours: float) -> Optional[Any]:
 def get_cached_even_if_stale(namespace: str, key: str) -> Optional[Any]:
     """Fallback read: return whatever's cached regardless of age. Used when a
     live fetch fails and something is better than nothing."""
-    p = _path_for(namespace, key)
-    if not p.exists():
-        return None
-    try:
-        payload = json.loads(p.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-    return payload.get("value")
+    payload = _read_payload(namespace, key)
+    return None if payload is None else payload.get("value")
 
 
 def set_cached(namespace: str, key: str, value: Any) -> None:
@@ -79,16 +80,28 @@ def cached_fetch(
     Raises only if fetch_fn fails AND there is no cache at all — callers should
     still catch that and render an "unavailable" state rather than crash a page.
     """
-    fresh = get_cached(namespace, key, ttl_hours)
-    if fresh is not None:
-        return fresh, True
+    value, is_fresh, _cached_at = cached_fetch_with_time(namespace, key, ttl_hours, fetch_fn)
+    return value, is_fresh
+
+
+def cached_fetch_with_time(
+    namespace: str,
+    key: str,
+    ttl_hours: float,
+    fetch_fn: Callable[[], Any],
+) -> tuple[Any, bool, float]:
+    """cached_fetch plus the epoch time the returned value was fetched at —
+    for callers whose reading of the data depends on when it was taken."""
+    payload = _read_payload(namespace, key)
+    has_value = payload is not None and payload.get("value") is not None
+    if has_value and _is_within_ttl(payload, ttl_hours):
+        return payload["value"], True, payload.get("_cached_at", 0)
 
     try:
         value = fetch_fn()
     except Exception:
-        stale = get_cached_even_if_stale(namespace, key)
-        if stale is not None:
-            return stale, False
+        if has_value:
+            return payload["value"], False, payload.get("_cached_at", 0)
         raise
 
     # A failure to persist the cache (disk full, permissions, ...) must not
@@ -98,4 +111,4 @@ def cached_fetch(
         set_cached(namespace, key, value)
     except Exception:
         pass
-    return value, True
+    return value, True, time.time()

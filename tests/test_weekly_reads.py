@@ -165,7 +165,7 @@ def _patch_prices(monkeypatch, benchmark):
     monkeypatch.setattr(report, "get_price_histories", lambda tickers: {t: daily for t in tickers if t != "BAD"})
     monkeypatch.setattr(report, "get_price_history", fake_history)
     monkeypatch.setattr(report, "evaluate_market_health", lambda *a, **k: {"match_pct": 0.0})
-    monkeypatch.setattr(report, "_rs_ratings_for", lambda tickers, cfg: {t: 90.0 for t in tickers})
+    monkeypatch.setattr(report, "_rs_ratings_for", lambda tickers, cfg, broad=None: {t: 90.0 for t in tickers})
     return calls
 
 
@@ -183,7 +183,7 @@ def test_day_scan_schema_has_no_weekly_read_columns(monkeypatch):
     day = report.scan_universe(["AAA"], CFG)
     week = report.scan_universe(["AAA"], CFG, "week")
     added = set(week.columns) - set(day.columns)
-    assert added == set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
+    assert added == {"vdu_week"} | set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
 
 
 def test_chart_gets_rs_panel_only_when_reads_are_passed():

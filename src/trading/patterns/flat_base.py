@@ -40,11 +40,12 @@ import pandas as pd
 from src.trading import indicators as ind
 
 
-def detect_flat_base(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
+def detect_flat_base(df: pd.DataFrame, cfg: Optional[dict] = None, last_bar_open: bool = False) -> dict:
     """Scans backward from the last bar in `df` for the most recent valid
     flat base ending at (or still forming through) that bar — same
     no-look-ahead convention as detect_cup_with_handle: callers doing a
-    walk-forward backtest must truncate `df` to the bar being evaluated."""
+    walk-forward backtest must truncate `df` to the bar being evaluated.
+    `last_bar_open`: the last bar is still trading — volume dry-up skips it."""
     cfg = cfg or {}
     lookback_bars = cfg.get("lookback_bars", 130)
     zigzag_pct = cfg.get("zigzag_pct_threshold", 8.0)
@@ -112,9 +113,10 @@ def detect_flat_base(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
     if best["prior_pct"] is None:
         quality_flags.append("prior uptrend could not be evaluated (insufficient history before the base)")
 
-    vdu_segment = df.iloc[best["start_idx"]:]
-    if len(df) >= vdu_ma_window:
-        ma_vol = df["Volume"].tail(vdu_ma_window).mean()
+    volume_df = ind.completed_bars(df, last_bar_open)
+    vdu_segment = volume_df.iloc[best["start_idx"]:]
+    if len(volume_df) >= vdu_ma_window:
+        ma_vol = volume_df["Volume"].tail(vdu_ma_window).mean()
         vdu_ratio = float(vdu_segment["Volume"].mean() / ma_vol * 100) if ma_vol > 0 else None
         vdu = {"ratio_pct": round(vdu_ratio, 2) if vdu_ratio is not None else None,
                "is_vdu": bool(vdu_ratio <= vdu_max_ratio_pct) if vdu_ratio is not None else None}
@@ -126,7 +128,7 @@ def detect_flat_base(df: pd.DataFrame, cfg: Optional[dict] = None) -> dict:
     n = len(df)
     final_leg_start_idx = max(best["start_idx"], (n - 1) - final_leg_lookback_bars + 1)
     final_leg = ind.final_leg_readiness(
-        df, final_leg_start_idx, n - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio,
+        df, final_leg_start_idx, n - 1, final_leg_max_pct, vdu_ma_window, final_leg_vdu_max_ratio, last_bar_open,
     )
     if final_leg["is_ready"] is False:
         quality_flags.append(
