@@ -18,6 +18,7 @@ from src.trading import canslim as cs
 from src.trading.market_health import evaluate_market_health
 from src.trading.screening_stages import stage1_liquidity, stage4_entry_trigger
 from src.trading.vcp import vcp_analysis
+from src.trading.weekly_reads import scan_columns, weekly_reads
 from src.trading.patterns.detect_all import detect_all_patterns, detected_pattern_short_labels
 
 
@@ -66,7 +67,7 @@ def _rs_ratings_for(tickers: list[str], cfg: dict) -> dict[str, float]:
 
 
 def _weekly_overrides(trading_cfg: dict) -> dict:
-    """The Trading Scanner's Day/Week toggle: config.yaml's trading.weekly
+    """Used for timeframe='week' (the Trading Scanner page): config.yaml's trading.weekly
     block holds week-scaled windows for trend_template/pivot/liquidity/
     entry_trigger/vcp. RS Rating is deliberately left out — see the comment
     in config.yaml, it's timeframe-independent."""
@@ -98,7 +99,9 @@ def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str
     """`timeframe`: 'day' (default) or 'week' — resamples every fetched price
     series to weekly bars and swaps in config.yaml's trading.weekly windows
     before running the same Trend Template/VCP/Stage 1/4 pipeline. RS Rating
-    always ranks off daily data regardless of timeframe (see config.yaml)."""
+    always ranks off daily data regardless of timeframe (see config.yaml).
+    'week' rows also carry the weekly_reads columns; 'day' rows
+    don't, so scan_export.py's JSON schema is unaffected by them."""
     cfg = cfg or {}
     trading_cfg = cfg.get("trading", {})
     rs_min = trading_cfg.get("rs_rating_min", 70)
@@ -154,6 +157,7 @@ def scan_universe(tickers: list[str], cfg: Optional[dict] = None, timeframe: str
                 "vcp_rs_line_new_high": vcp["rs_line_new_high"],
                 "vcp_market_leader": vcp["market_leader"],
                 "patterns": patterns_label,
+                **(scan_columns(weekly_reads(df, benchmark_df, cfg)) if timeframe == "week" else {}),
             }
         )
 
@@ -215,4 +219,5 @@ def stock_detail(ticker: str, cfg: Optional[dict] = None, timeframe: str = "day"
         "stage4_entry_trigger": entry_trigger,
         "vcp": vcp,
         "patterns": patterns,
+        "weekly_reads": weekly_reads(df, benchmark_df, cfg) if timeframe == "week" else None,
     }

@@ -112,6 +112,10 @@ src/market/
 - Click a stock → detail view: which specific criteria passed/failed, the
   suggested entry point (from the pivot/breakout logic below), and the chart
 - "View Health" link → Page 3, same ticker
+- The page is weekly-only (`config.yaml` → `trading.weekly`) and shows three
+  tables (`screen_tables.py`): Stage 2 + Mansfield RS, Minervini, and the
+  tickers in both. Cycle stage (WMA30), Mansfield RS and support/resistance
+  come from `weekly_reads.py`; support/resistance never filters
 
 ### Criteria (unchanged from before)
 1. Price > 150-day SMA and > 200-day SMA

@@ -24,7 +24,7 @@ DOWN_COLOR = "#F23645"
 def price_chart(
     df: pd.DataFrame, ticker: str, pivot_info: dict | None = None,
     ema_spans: tuple[int, int, int] = (50, 150, 200), display_bars: int = DISPLAY_DAYS,
-    timeframe_label: str = "1Y",
+    timeframe_label: str = "1Y", weekly_reads: dict | None = None,
 ) -> go.Figure:
     """One chart component used on Page 1 (index), Page 2 (scanner detail),
     and Page 3 (health report) — a single TradingView-style panel: candlestick
@@ -33,18 +33,23 @@ def price_chart(
     render_price_chart() below, not st.plotly_chart() directly, so every
     caller gets the same static, fixed-window behavior. `ema_spans`/
     `display_bars`/`timeframe_label` let a weekly-timeframe caller pass
-    week-scaled EMA spans and a shorter visible bar count (see the Trading
-    Scanner's Day/Week toggle) instead of the daily 50/150/200-day defaults —
+    week-scaled EMA spans and a shorter visible bar count (see the weekly-only
+    Trading Scanner) instead of the daily 50/150/200-day defaults —
     matched to the Trend Template's own 50/150/200-day SMA windows so the
-    overlay lines up with what Stage 2's checklist is actually checking."""
+    overlay lines up with what Stage 2's checklist is actually checking.
+    `weekly_reads` (src/trading/weekly_reads.py) adds the WMA30 line,
+    support/resistance lines and a Mansfield RS panel; without it the figure
+    is the plain two-panel chart."""
+    reads = weekly_reads or {}
+    mansfield = reads.get("mansfield")
     emas = {span: ind.ema(df, span) for span in ema_spans}  # computed on full history for accuracy...
     display_df = df.tail(display_bars)                       # ...then trimmed to the visible window
 
     fig = make_subplots(
-        rows=2,
+        rows=3 if mansfield else 2,
         cols=1,
         shared_xaxes=True,
-        row_heights=[0.75, 0.25],
+        row_heights=[0.6, 0.18, 0.22] if mansfield else [0.75, 0.25],
         vertical_spacing=0.03,
     )
 
@@ -67,6 +72,27 @@ def price_chart(
                 row=1, col=1,
             )
 
+    if reads.get("trend"):
+        m = reads["trend"]["wma_series"]
+        m = m.loc[m.index >= display_df.index[0]]
+        fig.add_trace(
+            go.Scatter(x=m.index, y=m, mode="lines", name="WMA30", line=dict(width=2.4, color="#1B1931")),
+            row=1, col=1,
+        )
+    # traces, not add_hline: shapes don't extend the y-axis, so a level outside
+    # the candles' range would silently not show
+    for key, color, position in (("resistance", DOWN_COLOR, "top right"), ("support", UP_COLOR, "bottom right")):
+        level = (reads.get("levels") or {}).get(key)
+        if level:
+            label = f"{key.title()} {level['price']:.2f}"
+            fig.add_trace(
+                go.Scatter(x=[display_df.index[0], display_df.index[-1]], y=[level["price"]] * 2,
+                           mode="lines+text", text=[label, ""], textposition=position,
+                           textfont=dict(color=color), name=label, showlegend=False,
+                           line=dict(width=1.5, color=color, dash="dot")),
+                row=1, col=1,
+            )
+
     if pivot_info and pivot_info.get("pivot_price"):
         fig.add_hline(
             y=pivot_info["pivot_price"],
@@ -84,11 +110,23 @@ def price_chart(
         row=2, col=1,
     )
 
+    if mansfield:
+        mrs = mansfield["series"]
+        mrs = mrs.loc[mrs.index >= display_df.index[0]]
+        fig.add_trace(
+            go.Scatter(x=mrs.index, y=mrs, mode="lines", name="Mansfield RS", showlegend=False,
+                       line=dict(width=1.8, color="#4c78a8")),
+            row=3, col=1,
+        )
+        fig.add_hline(y=0, line_color="rgba(27,25,49,0.5)", line_width=1, row=3, col=1)
+        fig.add_annotation(text="Mansfield RS", showarrow=False, xref="paper", x=0.01, xanchor="left",
+                           yref="y3 domain", y=0.97, yanchor="top")
+
     fig.update_layout(
         title=dict(text=f"{ticker} — price / EMA / volume ({timeframe_label})", y=0.99, yanchor="top", x=0, xanchor="left",
                     font=dict(color="#000000")),
         xaxis_rangeslider_visible=False,
-        height=560,
+        height=700 if mansfield else 560,
         margin=dict(l=10, r=10, t=60, b=10),
         dragmode=False,
         # legend sits inside the top-left of the price panel (not in the
@@ -112,13 +150,13 @@ def price_chart(
 def render_price_chart(
     df: pd.DataFrame, ticker: str, pivot_info: dict | None = None,
     ema_spans: tuple[int, int, int] = (50, 150, 200), display_bars: int = DISPLAY_DAYS,
-    timeframe_label: str = "1Y",
+    timeframe_label: str = "1Y", weekly_reads: dict | None = None,
 ) -> None:
     """Builds and renders price_chart() with the fixed, non-interactive,
     white-background config every page should use — call this instead of
     st.plotly_chart(price_chart(...)) directly."""
     st.plotly_chart(
-        price_chart(df, ticker, pivot_info, ema_spans, display_bars, timeframe_label),
+        price_chart(df, ticker, pivot_info, ema_spans, display_bars, timeframe_label, weekly_reads),
         width="stretch", config=PLOTLY_CONFIG,
     )
 

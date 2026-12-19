@@ -60,8 +60,8 @@ def date_str(d) -> str:
 
 
 def resample_weekly(df: pd.DataFrame) -> Optional[pd.DataFrame]:
-    """Daily OHLCV -> weekly bars (week ending Friday), for the Trading
-    Scanner's Day/Week timeframe toggle. Weeks with no trading (holiday-only
+    """Daily OHLCV -> weekly bars (week ending Friday), for the
+    weekly-only Trading Scanner page. Weeks with no trading (holiday-only
     weeks) never appear in daily data, so no explicit drop is needed. Every
     window-based check downstream (SMA/EMA/high-low/VDU/VCP) just runs on
     whatever bars it's handed — a week-count window on this output reads as
@@ -206,8 +206,8 @@ def find_pivot_breakout(
     - 'breakout' = True if the latest close clears the pivot on above-average
       volume
     `base_window`/`ema_span`/`slow_ema_span` are in the df's own bar unit — pass
-    week-scaled values for a weekly df (see the Trading Scanner's Day/Week
-    toggle's weekly config).
+    week-scaled values for a weekly df (see config.yaml's
+    trading.weekly).
     Returns a dict with pivot price, whether a breakout just fired, and the
     EMA trend state — degrades to all-None fields if there isn't enough history.
     """

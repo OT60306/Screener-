@@ -92,7 +92,7 @@ def evaluate_all(
 ) -> dict:
     """Runs all 8 checks. cfg can override thresholds (pct_above_52wk_low_min,
     pct_below_52wk_high_max, sma_trend_lookback_days, rs_rating_min) and, for
-    a non-daily timeframe (see the Trading Scanner's Day/Week toggle), the SMA
+    a non-daily timeframe (the Trading Scanner page runs weekly), the SMA
     windows and 52-period high/low lookback themselves (fast_sma, mid_sma,
     slow_sma, high_low_lookback_bars, high_low_min_bars) — the weekly config
     passes 10/30/40-week SMAs and a 52-bar high/low window in place of the

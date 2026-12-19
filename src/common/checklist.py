@@ -27,6 +27,17 @@ TREND_TEMPLATE_LABELS: dict[str, str] = {
     "rs_rating_min": "RS Rating > 89",
 }
 
+# Same checks on weekly bars (config.yaml trading.weekly.trend_template), for
+# the Trading Scanner. Pass to render_checklist.
+TREND_TEMPLATE_LABELS_WEEKLY: dict[str, str] = {
+    **TREND_TEMPLATE_LABELS,
+    "price_above_150_200": "Price above 30-week and 40-week SMA",
+    "sma150_above_sma200": "30-week SMA above 40-week SMA",
+    "sma200_trending_up": "40-week SMA trending up (≥4 weeks)",
+    "sma_stack_50_150_200": "SMA stack: 10 > 30 > 40 weeks",
+    "price_above_50": "Price above 10-week SMA",
+}
+
 def _status_class(value) -> str:
     if value is True:
         return "pass"

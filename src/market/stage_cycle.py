@@ -66,6 +66,7 @@ def price_vs_wma(weekly: pd.DataFrame, window: int = 30, flat_pct: float = 0.1) 
     chg_pct = w.pct_change() * 100
     direction = chg_pct.apply(lambda c: "flat" if abs(c) < flat_pct else ("up" if c > 0 else "down")).iloc[1:]
     above = (close.loc[w.index] > w)
+    sloped = direction[direction != "flat"]
     return {
         "price": price,
         "wma": wma_now,
@@ -75,9 +76,27 @@ def price_vs_wma(weekly: pd.DataFrame, window: int = 30, flat_pct: float = 0.1) 
         "slope": direction.iloc[-1],
         "slope_change_pct": float(chg_pct.iloc[-1]),
         "slope_weeks": _run_length(direction),
+        "last_sloped": sloped.iloc[-1] if len(sloped) else None,  # latest non-flat slope
         "wma_series": w,
         "bar_date": weekly.index[-1],
     }
+
+
+STAGE_NAMES = {1: "Basing", 2: "Advancing", 3: "Topping", 4: "Declining"}
+
+
+def classify_stage(trend: Optional[dict]) -> Optional[int]:
+    """Weinstein stage 1-4 from a price_vs_wma() result — a rule-based
+    approximation. Above a rising WMA = 2, below a falling WMA = 4; anything
+    else goes by the latest non-flat slope: down = 1, up = 3. So a pullback
+    below a still-rising WMA reads as 3. None if it can't be evaluated."""
+    if not trend:
+        return None
+    if trend["above"] and trend["slope"] == "up":
+        return 2
+    if not trend["above"] and trend["slope"] == "down":
+        return 4
+    return {"down": 1, "up": 3}.get(trend["last_sloped"])
 
 
 def net_advances(closes: pd.DataFrame) -> pd.Series:

@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from src.common.charts import PLOTLY_CONFIG, stage_cycle_chart
+from src.market.stage_cycle import STAGE_NAMES
 
 SLOPE_TEXT = {"up": "Rising", "down": "Falling", "flat": "Flat"}
 
@@ -74,6 +75,65 @@ def render_cycle_chart(r: dict, breadth_label: str) -> None:
         stage_cycle_chart(r["ticker"], r["weekly"], r["trend"]["wma_series"] if r["trend"] else None,
                           r["breadth"], breadth_label=breadth_label),
         width="stretch", config=PLOTLY_CONFIG,
+    )
+
+
+def _level_tile(name: str, levels: Optional[dict]) -> None:
+    if not levels:
+        st.metric(name, "n/a")
+        st.caption("Not enough weekly history.")
+        return
+    level = levels[name.lower()]
+    if level:
+        st.metric(name, f"{level['price']:,.2f}")
+        st.caption(f"{level['distance_pct']:+.2f}% from price · week ending {level['date']:%Y-%m-%d}")
+        return
+    above = name == "Resistance"
+    extreme = levels["period_high" if above else "period_low"]
+    word = "high" if above else "low"
+    st.metric(name, "None")
+    if extreme["is_latest_bar"]:
+        st.caption(f"No confirmed swing {word} {'above' if above else 'below'} price — this week set a new {word} "
+                   "for the ~2 years of history.")
+    else:
+        st.caption(f"No confirmed swing {word} {'above' if above else 'below'} price. ~2-year {word}: "
+                   f"{extreme['price']:,.2f} ({extreme['distance_pct']:+.2f}%, week ending {extreme['date']:%Y-%m-%d}).")
+
+
+def render_weekly_reads(reads: dict, benchmark: str) -> None:
+    """Trading Scanner stock detail: cycle stage, Mansfield RS, support and
+    resistance. `reads` = src/trading/weekly_reads.weekly_reads()."""
+    tr, stage, mrs, levels = reads["trend"], reads["stage"], reads["mansfield"], reads["levels"]
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Market cycle stage", f"{stage} — {STAGE_NAMES[stage]}" if stage else "n/a")
+        if tr:
+            st.caption(f"Price {abs(tr['distance_pct']):.2f}% {'above' if tr['above'] else 'below'} WMA30 "
+                       f"({tr['wma']:,.2f}) · WMA30 {SLOPE_TEXT[tr['slope']].lower()} "
+                       f"({tr['slope_change_pct']:+.2f}% / wk, {tr['slope_weeks']} wk)")
+        else:
+            st.caption("Not enough weekly history for WMA30.")
+    with col2:
+        st.metric(f"Mansfield RS (vs {benchmark})", f"{mrs['value']:+.2f}" if mrs else "n/a")
+        if mrs:
+            direction = {"up": "line pointing up", "down": "line pointing down", "flat": "line flat"}.get(mrs["direction"])
+            st.caption(f"{mrs['side'].title()} · " + (f"{direction} vs. {mrs['direction_weeks']} weeks earlier"
+                                                      if direction else "direction n/a")
+                       + (f" · as of week ending {mrs['bar_date']:%Y-%m-%d}" if tr and mrs["bar_date"] != tr["bar_date"] else ""))
+        else:
+            st.caption(f"Not enough weekly history shared with {benchmark}, or {benchmark} data is unavailable.")
+    with col3:
+        _level_tile("Support", levels)
+    with col4:
+        _level_tile("Resistance", levels)
+    st.caption(
+        "Stage and Mansfield RS decide the Stage 2 + Mansfield and Match tables; support / resistance is informational. "
+        "**Stage** is a rule-based approximation from price vs. the 30-week WMA and its slope: a Stage 2 pullback below "
+        "a still-rising WMA30 will read as Stage 3, and one deep enough to turn WMA30 down as Stage 4. "
+        f"**Mansfield RS** compares the stock/{benchmark} price ratio with its own 52-week average (above 0 = "
+        "outperforming that average); it is not the RS Rating, which is a percentile rank against other stocks. "
+        "**Support / resistance** = the most recent weekly swing low below / swing high above the price, confirmed "
+        + (f"once price reversed at least {levels['zigzag_pct_threshold']:g}% from it." if levels else "by a later reversal.")
     )
 
 

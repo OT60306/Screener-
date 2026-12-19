@@ -21,13 +21,14 @@ trading:
     pct_above_52wk_low_min: 30
     pct_below_52wk_high_max: 25
     sma_trend_lookback_days: 21
-  # Weekly-timeframe equivalents for the Trading Scanner's Day/Week toggle.
+  # Weekly-timeframe equivalents for the Trading Scanner page (weekly-only).
   # Same rules, re-expressed in week-sized windows: 10/30/40-week SMA in
   # place of 50/150/200-day, a 52-week (not 252-day) high/low lookback, ~7-week
   # base/pivot window in place of 35-day, and week-scaled VDU/liquidity/VCP
   # windows. RS Rating is intentionally NOT re-scaled here — it's a fixed
   # 12-month performance percentile, independent of chart timeframe, so both
-  # Day and Week modes rank against the same daily-computed RS Rating.
+  # daily callers (scan_trading.py, scan_export.py) and the weekly page rank
+  # against the same daily-computed RS Rating.
   weekly:
     trend_template:
       fast_sma: 10
@@ -55,6 +56,13 @@ trading:
       final_contraction_ideal_max_pct: 5.0
       final_contraction_vdu_max_ratio_pct: 50.0
       vdu_ma_window: 10               # weeks, in place of the daily 50-day MA
+    # src/trading/weekly_reads.py. The cycle stage uses stage_cycle.wma_weeks /
+    # slope_flat_pct below. Support/resistance never filters or ranks.
+    mansfield_rs:
+      window_weeks: 52                # SMA of the stock/benchmark price ratio
+      direction_weeks: 4              # line up/down = now vs. this many weeks earlier
+    support_resistance:
+      zigzag_pct_threshold: 8.0       # % reversal that confirms a weekly swing high/low
     patterns:
       cup_with_handle:
         lookback_bars: 68             # weeks (~340 trading days)
