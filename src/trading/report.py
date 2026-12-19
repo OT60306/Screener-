@@ -11,7 +11,7 @@ from typing import Optional
 import pandas as pd
 import streamlit as st
 
-from src.common.data_fetch import get_price_history, get_price_histories, get_info, get_financial_statements, get_quarterly_income_statement
+from src.common.data_fetch import DownloadLimit, get_price_history, get_price_histories, get_info, get_financial_statements, get_quarterly_income_statement
 from src.common.market_index import get_broad_market_universe
 from src.trading import indicators as ind
 from src.trading import trend_template as tt
@@ -23,8 +23,8 @@ from src.trading.weekly_reads import scan_columns, weekly_reads
 from src.trading.patterns.detect_all import detect_all_patterns, detected_pattern_short_labels
 
 
-def _weighted_returns_for(tickers: list[str]) -> dict[str, float]:
-    return _weighted_returns(get_price_histories(tickers))
+def _weighted_returns_for(tickers: list[str], limit: Optional[DownloadLimit] = None) -> dict[str, float]:
+    return _weighted_returns(get_price_histories(tickers, limit=limit))
 
 
 def _weighted_returns(price_data: dict[str, Optional[pd.DataFrame]]) -> dict[str, float]:
@@ -54,16 +54,19 @@ def _broad_market_weighted_returns() -> dict[str, float]:
     return _weighted_returns_for(get_broad_market_universe())
 
 
-def broad_returns_from(price_data: dict[str, Optional[pd.DataFrame]]) -> dict[str, float]:
+def broad_returns_from(
+    price_data: dict[str, Optional[pd.DataFrame]], limit: Optional[DownloadLimit] = None
+) -> dict[str, float]:
     """Same as _broad_market_weighted_returns, but reusing daily prices the
     caller already loaded instead of reading every ticker a second time."""
     broad = get_broad_market_universe()
-    loaded = {**price_data, **get_price_histories([t for t in broad if t not in price_data])}
+    loaded = {**price_data, **get_price_histories([t for t in broad if t not in price_data], limit=limit)}
     return _weighted_returns({t: loaded[t] for t in broad})
 
 
 def _rs_ratings_for(
-    tickers: list[str], cfg: dict, broad_returns: Optional[dict[str, float]] = None
+    tickers: list[str], cfg: dict, broad_returns: Optional[dict[str, float]] = None,
+    limit: Optional[DownloadLimit] = None,
 ) -> dict[str, float]:
     """RS Rating must be a percentile rank against a broad market cross-
     section, not just whatever small watchlist is being scanned — ranking a
@@ -76,7 +79,7 @@ def _rs_ratings_for(
     if broad_returns is None:
         broad_returns = _broad_market_weighted_returns()
     extra_tickers = [t for t in tickers if t not in broad_returns]
-    extra_returns = _weighted_returns_for(extra_tickers) if extra_tickers else {}
+    extra_returns = _weighted_returns_for(extra_tickers, limit) if extra_tickers else {}
     all_returns = {**broad_returns, **extra_returns}
     return ind.rs_rating(all_returns)
 
@@ -134,6 +137,7 @@ def scan_universe(
     tickers: list[str], cfg: Optional[dict] = None, timeframe: str = "day",
     price_data: Optional[dict[str, Optional[pd.DataFrame]]] = None,
     broad_returns: Optional[dict[str, float]] = None,
+    limit: Optional[DownloadLimit] = None,
 ) -> pd.DataFrame:
     """`timeframe`: 'day' (default) or 'week' — resamples every fetched price
     series to weekly bars and swaps in config.yaml's trading.weekly windows
@@ -142,7 +146,8 @@ def scan_universe(
     'week' rows also carry the weekly_reads columns; 'day' rows
     don't, so scan_export.py's JSON schema is unaffected by them.
     `price_data` (daily, by ticker) and `broad_returns` (broad_returns_from)
-    let a caller that already has them skip loading them again."""
+    let a caller that already has them skip loading them again. `limit` bounds
+    the price downloads; the CLIs leave it out, so every ticker is tried."""
     cfg = cfg or {}
     trading_cfg = cfg.get("trading", {})
     rs_min = trading_cfg.get("rs_rating_min", 70)
@@ -151,11 +156,11 @@ def scan_universe(
     liquidity_cfg, entry_trigger_cfg, vcp_cfg = tf_cfg["liquidity_cfg"], tf_cfg["entry_trigger_cfg"], tf_cfg["vcp_cfg"]
 
     if price_data is None:
-        price_data = get_price_histories(tickers)
-    rs_ratings = _rs_ratings_for(tickers, cfg, broad_returns)
-    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY")), timeframe)
+        price_data = get_price_histories(tickers, limit=limit)
+    rs_ratings = _rs_ratings_for(tickers, cfg, broad_returns, limit)
+    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY"), limit=limit), timeframe)
 
-    index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe)
+    index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe, limit)
 
     rows = []
     for t in tickers:
@@ -210,6 +215,7 @@ def scan_universe(
 def stock_detail(
     ticker: str, cfg: Optional[dict] = None, timeframe: str = "day",
     broad_returns: Optional[dict[str, float]] = None,
+    limit: Optional[DownloadLimit] = None,
 ) -> dict:
     """Full detail for Page 2's per-stock drill-down (and reused by Page 3's
     entry-timing section). `timeframe`: 'day' or 'week' — see scan_universe.
@@ -222,7 +228,7 @@ def stock_detail(
     trend_cfg, pivot_cfg = tf_cfg["trend_cfg"], tf_cfg["pivot_cfg"]
     liquidity_cfg, entry_trigger_cfg, vcp_cfg = tf_cfg["liquidity_cfg"], tf_cfg["entry_trigger_cfg"], tf_cfg["vcp_cfg"]
 
-    daily_df = get_price_history(ticker)
+    daily_df = get_price_history(ticker, limit=limit)
     if daily_df is None or daily_df.empty:
         return {"ticker": ticker, "error": "no price data"}
     df, last_bar_open = _bars(daily_df, timeframe)
@@ -236,10 +242,10 @@ def stock_detail(
         quarterly_f = executor.submit(get_quarterly_income_statement, ticker)
     info, stmts, quarterly_income_stmt = info_f.result(), stmts_f.result(), quarterly_f.result()
     wr = ind.weighted_return(daily_df)
-    rs_value = _rs_ratings_for([ticker], cfg, broad_returns).get(ticker)
+    rs_value = _rs_ratings_for([ticker], cfg, broad_returns, limit).get(ticker)
 
     trend_result = tt.evaluate_all(df, rs_value, {**trend_cfg, "rs_rating_min": rs_min})
-    index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe)
+    index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe, limit)
     canslim_result = cs.evaluate_all(
         daily_df, stmts.get("income_stmt", []), info, rs_value, index_trend,
         quarterly_income_stmt_records=quarterly_income_stmt,
@@ -247,7 +253,7 @@ def stock_detail(
     pivot_info = ind.find_pivot_breakout(df, **pivot_cfg)
     liquidity = stage1_liquidity(ind.completed_bars(df, last_bar_open), liquidity_cfg)
     entry_trigger = stage4_entry_trigger(df, pivot_info, entry_trigger_cfg, last_bar_open)
-    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY")), timeframe)
+    benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY"), limit=limit), timeframe)
     vcp = vcp_analysis(df, benchmark_df, rs_value, vcp_cfg, last_bar_open)
     patterns = detect_all_patterns(df, trading_cfg, timeframe, last_bar_open)
 

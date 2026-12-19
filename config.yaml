@@ -11,7 +11,12 @@ cache:
   trading_ttl_hours: 6           # price/volume
   scan_ttl_minutes: 30           # Trading Scanner's finished scan (read once at app start)
   scan_refresh_min_age_minutes: 15  # "Refresh data" re-downloads prices older than this
-  scan_max_missing_pct: 5        # a scan missing prices for more than this % of tickers is not cached
+  scan_max_missing_pct: 5        # above this % of tickers without prices a scan is "degraded" (also: SPY missing/behind)
+  scan_degraded_ttl_seconds: 90  # a degraded scan is kept only this long, never for scan_ttl_minutes
+  benchmark_refetch_min_age_minutes: 5  # SPY behind the stocks: download it again, unless it's newer than this
+  download_max_failures: 30      # a price batch gives up after this many failed attempts in a row...
+  download_max_seconds: 300      # ...or after this long; what's left uses older cached prices
+  download_cooldown_seconds: 60  # ...and isn't tried again for this long (all download_* are for the Trading Scanner page only)
   fundamentals_ttl_hours: 168    # 1 week
   governance_ttl_hours: 168
   catalysts_ttl_hours: 12        # news — refresh often

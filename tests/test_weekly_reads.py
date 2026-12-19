@@ -162,10 +162,10 @@ def _patch_prices(monkeypatch, benchmark):
         calls.append(ticker)
         return daily if benchmark else None
 
-    monkeypatch.setattr(report, "get_price_histories", lambda tickers: {t: daily for t in tickers if t != "BAD"})
+    monkeypatch.setattr(report, "get_price_histories", lambda tickers, **k: {t: daily for t in tickers if t != "BAD"})
     monkeypatch.setattr(report, "get_price_history", fake_history)
     monkeypatch.setattr(report, "evaluate_market_health", lambda *a, **k: {"match_pct": 0.0})
-    monkeypatch.setattr(report, "_rs_ratings_for", lambda tickers, cfg, broad=None: {t: 90.0 for t in tickers})
+    monkeypatch.setattr(report, "_rs_ratings_for", lambda tickers, *a: {t: 90.0 for t in tickers})
     return calls
 
 

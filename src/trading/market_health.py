@@ -7,18 +7,20 @@ from __future__ import annotations
 
 from typing import Optional
 
-from src.common.data_fetch import get_price_history
+from src.common.data_fetch import DownloadLimit, get_price_history
 from src.trading import indicators as ind
 from src.trading import trend_template as tt
 
 
-def evaluate_market_health(ticker: str = "SPY", cfg: Optional[dict] = None, timeframe: str = "day") -> dict:
+def evaluate_market_health(
+    ticker: str = "SPY", cfg: Optional[dict] = None, timeframe: str = "day", limit: Optional[DownloadLimit] = None
+) -> dict:
     """Returns the same shape as trend_template.evaluate_all, plus the ticker
     used, so Page 1 can render it directly and CANSLIM's 'M' check can reuse
     match_pct without recomputation. `timeframe="week"` resamples to weekly
     bars first — pass the matching week-scaled `cfg` (see
     config.yaml's trading.weekly.trend_template)."""
-    df = get_price_history(ticker)
+    df = get_price_history(ticker, limit=limit)
     if timeframe == "week":
         df = ind.resample_weekly(df)
     if df is None or df.empty:

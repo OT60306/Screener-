@@ -6,10 +6,11 @@ in one place.
 """
 from __future__ import annotations
 
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from typing import Optional
+from typing import Callable, Optional
 
 import pandas as pd
 import yfinance as yf
@@ -17,17 +18,111 @@ import yfinance as yf
 from src.common.cache import cached_fetch, cached_fetch_with_time
 
 PRICE_HISTORY_PERIOD = "2y"  # enough for 200-day SMA + lookback checks
+PRICE_TTL_HOURS = 6
 
 
-def _retry(fn, attempts: int = 3, base_delay: float = 1.0):
-    last_exc = None
+_clock = time.monotonic  # patched in tests
+
+
+class DownloadSkipped(Exception):
+    """The download wasn't attempted: cooldown, or its batch has stopped."""
+
+
+class Cooldown:
+    """Remembers recent download failures so they aren't repeated right away,
+    per ticker and for the whole source. Belongs to whoever creates it and only
+    affects price requests made with a DownloadLimit that carries it."""
+
+    _SOURCE = "*"
+
+    def __init__(self, seconds: float = 60):
+        self._seconds = seconds
+        self._failed_at: dict[str, float] = {}
+
+    def _recent(self, key: str) -> bool:
+        at = self._failed_at.get(key)
+        return at is not None and _clock() - at < self._seconds
+
+    def covers(self, ticker: str) -> bool:
+        return self._recent(ticker) or self.source_down()
+
+    def source_down(self) -> bool:
+        return self._recent(self._SOURCE)
+
+    def add(self, ticker: str) -> None:
+        self._failed_at[ticker] = _clock()
+
+    def add_source(self) -> None:
+        self.add(self._SOURCE)
+
+    def clear(self) -> None:
+        self._failed_at.clear()
+
+
+class DownloadLimit:
+    """Opt-in bound on price downloads, shared by one batch or page action: a
+    dead or crawling source ends it early, and tickers not downloaded fall back
+    to their cached prices. Stops after `max_failures` failed attempts with no
+    success in between (a few bad tickers among good ones never add up to that)
+    or after `max_seconds`. `reason`: None, "failures" or "time". With a
+    `cooldown`, failures are also remembered for later requests that carry it."""
+
+    def __init__(self, max_failures: int = 30, max_seconds: float = 300, cooldown: Optional[Cooldown] = None):
+        self.reason: Optional[str] = None
+        self.failures = 0  # in total
+        self.cooldown = cooldown if cooldown is not None else Cooldown()
+        self._max_failures = max_failures
+        self._deadline = _clock() + max_seconds
+        self._failures_in_a_row = 0
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def _trip(self, reason: str) -> None:
+        if self.reason is None:
+            self.reason = reason
+            # so that whatever runs right after doesn't start the same download again
+            self.cooldown.add_source()
+            self._stop.set()
+
+    def stopped(self) -> bool:
+        with self._lock:
+            if self.reason is None and _clock() >= self._deadline:
+                self._trip("time")
+        return self._stop.is_set()
+
+    def record(self, ok: bool) -> None:
+        with self._lock:
+            self.failures += not ok
+            self._failures_in_a_row = 0 if ok else self._failures_in_a_row + 1
+            if self._failures_in_a_row >= self._max_failures:
+                self._trip("failures")
+
+    def give_up(self) -> None:
+        """For a caller that has found out by itself that the source is down."""
+        with self._lock:
+            self._trip("failures")
+
+    def wait(self, seconds: float) -> None:
+        """Sleep that ends at once when the batch stops."""
+        self._stop.wait(seconds)
+
+
+def _retry(fn, attempts: int = 3, base_delay: float = 1.0, sleep: Optional[Callable[[float], None]] = None):
+    """Without a custom `sleep` it also waits after the last failed attempt. In
+    a batch that spaces out the tickers while the source is down, so fewer are
+    used up before it is back (the daily export relies on this). A DownloadLimit
+    ends such a batch instead, so its own `sleep` skips that wait."""
     for i in range(attempts):
         try:
             return fn()
-        except Exception as exc:  # yfinance raises various network/HTTP errors
-            last_exc = exc
-            time.sleep(base_delay * (2 ** i))
-    raise last_exc
+        except DownloadSkipped:
+            raise
+        except Exception:  # yfinance raises various network/HTTP errors
+            last = i == attempts - 1
+            if not (last and sleep):
+                (sleep or time.sleep)(base_delay * (2 ** i))
+            if last:
+                raise
 
 
 @lru_cache(maxsize=64)
@@ -37,13 +132,40 @@ def _parse_dates(dates: tuple) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(pd.to_datetime(pd.Series(dates), utc=True), name="Date")
 
 
-def get_price_history(ticker: str, ttl_hours: float = 6) -> Optional[pd.DataFrame]:
+def get_price_history(
+    ticker: str, ttl_hours: float = PRICE_TTL_HOURS, limit: Optional[DownloadLimit] = None
+) -> Optional[pd.DataFrame]:
     """Daily OHLCV history. Returns None (never raises) if unavailable, so a
     bad ticker never crashes a batch scan. `df.attrs["fetched_at"]` is when the
-    prices were downloaded, which can be hours before now (cache)."""
+    prices were downloaded, which can be hours before now (cache). Without a
+    `limit` a ticker that isn't cached is always tried; see DownloadLimit."""
+
+    def limited_attempt():
+        if limit.stopped():
+            raise DownloadSkipped(ticker)
+        df = None
+        try:
+            df = yf.Ticker(ticker).history(period=PRICE_HISTORY_PERIOD)
+        finally:
+            # yfinance turns most connection errors into an empty frame
+            limit.record(df is not None and not df.empty)
+        return df
+
+    def limited_fetch():
+        if limit.cooldown.covers(ticker):
+            raise DownloadSkipped(ticker)
+        try:
+            return to_value(_retry(limited_attempt, sleep=limit.wait))
+        except DownloadSkipped:
+            raise
+        except Exception:
+            limit.cooldown.add(ticker)
+            raise
 
     def fetch():
-        df = _retry(lambda: yf.Ticker(ticker).history(period=PRICE_HISTORY_PERIOD))
+        return to_value(_retry(lambda: yf.Ticker(ticker).history(period=PRICE_HISTORY_PERIOD)))
+
+    def to_value(df):
         if df is None or df.empty:
             raise ValueError(f"empty price history for {ticker}")
         # yfinance can return a partial row for the still-open current session
@@ -56,7 +178,9 @@ def get_price_history(ticker: str, ttl_hours: float = 6) -> Optional[pd.DataFram
         return df.reset_index().to_dict(orient="list")
 
     try:
-        raw, _fresh, fetched_at = cached_fetch_with_time("trading", f"price_{ticker}", ttl_hours, fetch)
+        raw, _fresh, fetched_at = cached_fetch_with_time(
+            "trading", f"price_{ticker}", ttl_hours, fetch if limit is None else limited_fetch
+        )
         df = pd.DataFrame(raw)
         if "Date" in df.columns:
             df.index = _parse_dates(tuple(df.pop("Date")))
@@ -64,6 +188,17 @@ def get_price_history(ticker: str, ttl_hours: float = 6) -> Optional[pd.DataFram
         return df
     except Exception:
         return None
+
+
+def price_source_answers(ticker: str, limit: DownloadLimit) -> bool:
+    """One small request for a ticker known to exist. Nothing is cached."""
+    ok = False
+    try:
+        ok = not yf.Ticker(ticker).history(period="5d").empty
+    except Exception:
+        pass
+    limit.record(ok)
+    return ok
 
 
 def get_price_history_long(ticker: str, years: int = 10, ttl_hours: float = 720) -> Optional[pd.DataFrame]:
@@ -104,18 +239,21 @@ def get_price_histories_long(
     return dict(zip(tickers, results))
 
 
-def get_price_histories(tickers: list[str], ttl_hours: float = 6, max_workers: int = 16) -> dict[str, Optional[pd.DataFrame]]:
+def get_price_histories(
+    tickers: list[str], ttl_hours: float = PRICE_TTL_HOURS, max_workers: int = 16, limit: Optional[DownloadLimit] = None
+) -> dict[str, Optional[pd.DataFrame]]:
     """Batch version of get_price_history — fetches many tickers concurrently
     (I/O-bound: network + per-ticker cache file, threads release the GIL
     while waiting on either) instead of one at a time. A full ~500-ticker
     scan is network-latency-bound, so this is the single biggest lever on
     cold-cache scan time; each ticker still goes through the same cache/
     retry/degrade path as get_price_history, so results are identical —
-    just fetched in parallel."""
+    just fetched in parallel. `limit` (default: none) ends the batch early
+    when the source stops answering."""
     if not tickers:
         return {}
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        results = list(executor.map(lambda t: get_price_history(t, ttl_hours), tickers))
+        results = list(executor.map(lambda t: get_price_history(t, ttl_hours, limit), tickers))
     return dict(zip(tickers, results))
 
 

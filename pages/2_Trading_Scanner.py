@@ -10,8 +10,8 @@ from src.common.format import fmt, fmt_pct, fmt_mixed, render_kv_rows, stage_hea
 from src.common.stage_cycle_view import SLOPE_TEXT, render_weekly_reads
 from src.market.stage_cycle import STAGE_NAMES
 from src.trading.report import scan_universe, stock_detail
-from src.trading.scan_cache import get_scan, refresh
-from src.trading.screen_tables import benchmark_status, build_tables, detail_tickers
+from src.trading.scan_cache import download_limit, get_scan, last_refresh_outcome, price_source_down, refresh
+from src.trading.screen_tables import build_tables, detail_tickers
 
 TIMEFRAME = "week"  # this page is weekly-only
 
@@ -53,6 +53,9 @@ scan_info, refresh_col = st.columns([4, 1])
 if refresh_col.button("Refresh data", help="Downloads prices older than "
                       f"{cache_cfg.get('scan_refresh_min_age_minutes')} minutes again, then rescans."):
     with st.spinner("Downloading prices..."):
+        # a click during the download reruns the page from the top once it ends,
+        # so the outcome is picked up below from last_refresh_outcome()
+        st.session_state["refresh_asked_at"] = pd.Timestamp.now(tz="UTC")
         refresh(scan_pool, cfg)
 
 with st.spinner(f"Scanning {len(scan_pool)} tickers on weekly bars — first run can take a few minutes, then it's cached..."):
@@ -66,18 +69,53 @@ def _time_text(ts):
     text, zone = f"{ts.tz_convert('America/New_York'):%Y-%m-%d %H:%M} New York", st.context.timezone
     return text if zone in (None, "", "America/New_York") else f"{text} / {ts.tz_convert(zone):%Y-%m-%d %H:%M} {zone}"
 
-scan_info.caption(f"Scanned at {_time_text(scan['scanned_at'])} · oldest prices downloaded {_time_text(scan['prices_from'])}")
-if scan["degraded"] == "prices":
-    st.warning("Price data is missing for many tickers, so these tables are incomplete. This scan is not kept: "
-               "every change on the page rescans until prices are back.")
+prices_text = _time_text(scan["prices_from"])
+if prices_text != _time_text(scan["prices_to"]):
+    prices_text += f" to {_time_text(scan['prices_to'])}"
+scan_info.caption(f"Prices downloaded {prices_text} · tables calculated from them {_time_text(scan['scanned_at'])}")
+
+outcome, asked_at = last_refresh_outcome(), st.session_state.get("refresh_asked_at")
+if outcome and asked_at is not None and outcome["finished_at"] >= asked_at:
+    stopped = {"failures": " The download was stopped early because the price source stopped responding.",
+               "time": " The download was stopped early because it took too long."}.get(outcome["stopped"], "")
+    shown = f"prices from {prices_text}" if scan["prices_from"] is not None else "no prices: none are stored yet"
+    if outcome["status"] == "updated":
+        if st.session_state.get("refresh_shown") != outcome["finished_at"]:  # once, not on every later click
+            no_prices = outcome["no_prices"]
+            recent = outcome["total"] - outcome["downloaded"] - no_prices
+            st.success(f"Prices updated: {outcome['downloaded']} of {outcome['total']} tickers downloaded"
+                       + (f"; {recent} were already recent" if recent else "")
+                       + (f"; {no_prices} had no prices before and still have none" if no_prices else "") + ".")
+    elif scan["prices_from"] is not None and scan["prices_from"] > outcome["finished_at"]:
+        del st.session_state["refresh_asked_at"]  # every price is newer than that refresh
+    elif outcome["status"] == "partial":
+        st.warning(f"Prices partly updated: {outcome['failed']} of {outcome['total']} tickers could not be downloaded "
+                   f"and keep their earlier prices, if any.{stopped}")
+    else:
+        st.error(f"Refresh failed: prices could not be downloaded.{stopped} Showing {shown}.")
+    st.session_state["refresh_shown"] = outcome["finished_at"]
+
+if scan["missing"]:
+    names = ", ".join(scan["missing"][:10]) + (", ..." if len(scan["missing"]) > 10 else "")
+    missing_text = f"No price data for {len(scan['missing'])} of {len(results)} tickers ({names})"
+    if scan["degraded"] == "prices":
+        st.warning(f"{missing_text}, so these tables are incomplete.")
+    else:
+        st.info(f"{missing_text}. They can't appear in any table.")
+if scan["degraded"]:
+    st.caption(f"This incomplete scan is kept for {cache_cfg.get('scan_degraded_ttl_seconds')} seconds; the next change "
+               "on the page after that tries again.")
 
 tables = build_tables(results, rs_rating_display_min)
-benchmark, bench_status = cfg.get("benchmark_ticker", "SPY"), benchmark_status(results)
+benchmark, bench_status = cfg.get("benchmark_ticker", "SPY"), scan["benchmark"]
+no_prices_at_all = len(scan["missing"]) == len(results)
+not_evaluated = ("Not evaluated — no price data." if no_prices_at_all
+                 else "Not evaluated — no benchmark data." if bench_status == "missing" else None)
 if bench_status == "missing":
     st.warning(f"{benchmark} price data is unavailable, so Mansfield RS can't be calculated. "
                "Tables 1 and 3 can't be evaluated right now — empty does not mean no stock qualifies.")
 elif bench_status == "stale":
-    st.warning(f"{benchmark} price data is out of date, so Mansfield RS is from an earlier week. "
+    st.warning(f"{benchmark} prices end before the stocks' do, so Mansfield RS is out of date. "
                "Tables 1 and 3 may be missing stocks or include ones that no longer qualify.")
 
 def _check_mark(v):
@@ -148,18 +186,28 @@ searched = None
 if search_query:
     # reuse the pool's own row so the verdicts can't disagree with the tables
     search_result = results[results["ticker"] == search_query]
+    source_down = False
     if search_result.empty:
+        search_limit = download_limit(cfg)
         with st.spinner(f"Scanning {search_query}..."):
-            search_result = scan_universe([search_query], cfg, TIMEFRAME, broad_returns=scan["broad_returns"])
+            source_down = price_source_down(search_query, cfg, search_limit)
+            search_result = scan_universe([search_query], cfg, TIMEFRAME, broad_returns=scan["broad_returns"],
+                                          limit=search_limit)
     if search_result.empty or isinstance(search_result.iloc[0].get("error"), str):
-        st.warning(f"Could not find price data for \"{search_query}\" — check the ticker symbol.")
+        if source_down:
+            st.warning(f"The price source is unavailable right now, so \"{search_query}\" can't be looked up. "
+                       "Try again in about a minute.")
+        elif search_query in scan["missing"]:
+            st.warning(f"Prices for \"{search_query}\" could not be downloaded for the current scan.")
+        else:
+            st.warning(f"Could not find price data for \"{search_query}\" — check the ticker symbol.")
     else:
         searched = search_query
         verdict = build_tables(search_result, rs_rating_display_min)
         st.markdown(f"**Search result — {searched}**")
         st.markdown(
             " &nbsp;·&nbsp; ".join(
-                f"{name}: {status_badge_html(None if bench_status == 'missing' and key != 'minervini' else not verdict[key].empty)}"
+                f"{name}: {status_badge_html(None if no_prices_at_all or (bench_status == 'missing' and key != 'minervini') else not verdict[key].empty)}"
                 for name, key in (("Stage 2 + Mansfield", "stage2"), ("Minervini", "minervini"), ("Match", "match"))
             ),
             unsafe_allow_html=True,
@@ -170,8 +218,7 @@ st.subheader(f"1. Stage 2 + Mansfield ({len(tables['stage2'])})")
 st.caption("Liquidity pass, cycle Stage 2 (price above a rising WMA30), and Mansfield RS above 0 or rising. "
            "Positive and rising first, then by Mansfield RS.")
 if tables["stage2"].empty:
-    st.info("Not evaluated — no benchmark data." if bench_status == "missing"
-            else "No tickers currently pass these criteria.")
+    st.info(not_evaluated or "No tickers currently pass these criteria.")
 else:
     _show_table(tables["stage2"], STAGE2_COLS)
 
@@ -184,12 +231,15 @@ if not vdu_weeks.empty:
     st.caption(f"**VDU** = volume of the last completed week (ending {vdu_weeks.index[0]}"
                + (f"; an earlier or later week for {others} tickers" if others else "")
                + f") vs. the 10 completed weeks' average. **Breakout** = {breakout_rule}.")
-if tables["fallback"] == "liquidity":
+if no_prices_at_all:
+    st.info(not_evaluated)
+elif tables["fallback"] == "liquidity":
     st.warning("No tickers currently pass Stage 1 liquidity. Showing the ranked list without that filter instead.")
 elif tables["fallback"] == "rs":
     st.warning(f"No tickers currently pass Stage 1 liquidity and RS Rating > {rs_rating_display_min}. "
                f"Showing the full liquidity-eligible list instead, ranked by Match % > VDU > Patterns.")
-_show_table(tables["minervini_display"], MINERVINI_COLS)
+if not no_prices_at_all:
+    _show_table(tables["minervini_display"], MINERVINI_COLS)
 st.caption(
     "**Patterns** = classic O'Neil base shapes currently detected (Cup with Handle, Double Bottom, Ascending "
     "Base, Flat Base, High Tight Flag) — supplementary context only, backtested separately (see the stock "
@@ -199,8 +249,7 @@ st.caption(
 st.subheader(f"3. Match ({len(tables['match'])})")
 st.caption("Tickers that pass both table 1 and table 2, in table 2's order.")
 if tables["match"].empty:
-    st.info("Not evaluated — no benchmark data." if bench_status == "missing"
-            else "No tickers currently pass both tables.")
+    st.info(not_evaluated or "No tickers currently pass both tables.")
 else:
     _show_table(tables["match"], MATCH_COLS)
 
@@ -217,7 +266,7 @@ else:
     # keyed on the default so a new search or ?ticker= moves the selection
     selected = st.selectbox("Choose a stock", ticker_list, index=default_idx, key=f"detail_{default_ticker}")
 
-    detail = stock_detail(selected, cfg, TIMEFRAME, broad_returns=scan["broad_returns"])
+    detail = stock_detail(selected, cfg, TIMEFRAME, broad_returns=scan["broad_returns"], limit=download_limit(cfg))
     if detail.get("error"):
         st.warning(detail["error"])
     else:
