@@ -19,6 +19,9 @@ from src.common.cache import cached_fetch, cached_fetch_with_time
 
 PRICE_HISTORY_PERIOD = "2y"  # enough for 200-day SMA + lookback checks
 PRICE_TTL_HOURS = 6
+# How far "Operating Revenue" may be from the statement's own total and still
+# stand in for a missing "Total Revenue" (see _with_total_revenue)
+MAX_OPERATING_REVENUE_GAP_PCT = 3.0
 
 
 _clock = time.monotonic  # patched in tests
@@ -358,13 +361,38 @@ def get_news(ticker: str, ttl_hours: float = 12, limit: int = 8) -> list[dict]:
         return []
 
 
+def _with_total_revenue(df: pd.DataFrame) -> pd.DataFrame:
+    """Yahoo sometimes drops the "Total Revenue" row of every company (8-17 Dec
+    2026 and later): "Operating Revenue" then takes its place. The two are equal
+    for most companies, banks and insurers included, but not all (Visa +28%,
+    Marriott -73%), so it isn't used if it is too far, in any year, from
+    Operating Income + Total Expenses, which equals Total Revenue. Banks and
+    insurers lack those rows and aren't checked.
+
+    All years or none: a Total Revenue row with gaps is left as it is, because
+    filling single years from the other row would show up as growth that never
+    happened."""
+    if "Operating Revenue" not in df.index:
+        return df
+    if "Total Revenue" in df.index and df.loc["Total Revenue"].notna().any():
+        return df
+    revenue = pd.to_numeric(df.loc["Operating Revenue"])
+    if "Operating Income" in df.index and "Total Expenses" in df.index:
+        total = pd.to_numeric(df.loc["Operating Income"]) + pd.to_numeric(df.loc["Total Expenses"])
+        if ((revenue / total - 1).abs() * 100 > MAX_OPERATING_REVENUE_GAP_PCT).any():
+            return df
+    df.loc["Total Revenue"] = revenue
+    return df
+
+
 def statement_to_df(records: list) -> pd.DataFrame:
     """Helper: rebuild a DataFrame from the records list produced above,
-    indexed by the line-item column (first column from reset_index)."""
+    indexed by the line-item column (first column from reset_index). Fills in a
+    missing "Total Revenue" here, on read, so cached statements get it too."""
     if not records:
         return pd.DataFrame()
     df = pd.DataFrame(records)
     if df.empty:
         return df
     first_col = df.columns[0]
-    return df.set_index(first_col)
+    return _with_total_revenue(df.set_index(first_col))

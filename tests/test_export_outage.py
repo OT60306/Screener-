@@ -165,12 +165,28 @@ def test_a_bear_market_is_not_a_missing_benchmark(export, monkeypatch):
 
 
 def test_renamed_revenue_row_is_written_with_a_warning(gaps, export, tmp_path, capsys):
-    """Yahoo, 8-17 Dec 2026: statements there, but without "Total Revenue"."""
+    """Yahoo, 8-17 Dec 2026: statements there, but without "Total Revenue"; here
+    without "Operating Revenue" to replace it either."""
     gaps["rows"] = {"Total Revenue"}
     export()
     health = json.loads((tmp_path / "out.json").read_text())["health_leaderboard"]
     assert {r["coverage_pct"] for r in health} == {66.7}
     assert "WARNING: Health Score uses only part of its inputs for 12 of 12" in capsys.readouterr().err
+
+
+def test_operating_revenue_fills_in_and_ends_the_warning(gaps, export, tmp_path, monkeypatch, capsys):
+    def health():
+        export()
+        return json.loads((tmp_path / "out.json").read_text())["health_leaderboard"]
+
+    complete = health()
+    for f in tmp_path.rglob("stmts_*.json"):
+        f.unlink()
+    income = STATEMENTS["financials"]
+    monkeypatch.setitem(STATEMENTS, "financials", {**income, "Operating Revenue": income["Total Revenue"]})
+    gaps["rows"] = {"Total Revenue"}
+    assert health() == complete and {r["coverage_pct"] for r in complete} == {100.0}
+    assert "WARNING" not in capsys.readouterr().err
 
 
 def test_universe_list_is_read_once(export, monkeypatch):
