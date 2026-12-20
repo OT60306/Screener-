@@ -21,6 +21,16 @@ cache:
   governance_ttl_hours: 168
   catalysts_ttl_hours: 12        # news — refresh often
 
+# scan_export.py: past any of these the scan is refused and the last good file
+# stays. Normal values: 65 daily exports, Sep-Dec 2026, and cached Yahoo data.
+export:
+  max_missing_price_pct: 10      # watchlist tickers without prices (normal: 0 of 36)
+  min_rs_universe: 450           # S&P 500 + NASDAQ-100 list (normal: 518; CSV fallback when Wikipedia fails: 85-161)
+  max_unranked_pct: 5            # of that list, tickers missing from the RS ranking (normal: ~1%, listed under a year)
+  max_missing_health_pct: 25     # watchlist tickers without a Health Score, or without one of its inputs (income
+                                 # statement, balance sheet, cash flow, info). Normal: 0 of 36 for each, measured on
+                                 # the full watchlist (the exports only hold the top 15)
+
 trading:
   rs_rating_min: 89   # Stage 2 Trend Template's RS criterion — matches Page 2's RS Rating > 89 display filter
   match_score_display_min: 80    # kept as a reference threshold; Page 2 displays a ranked Top-N instead
