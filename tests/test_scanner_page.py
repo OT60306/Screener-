@@ -150,3 +150,23 @@ def test_no_prices_at_all_is_not_an_empty_result(net, page, tmp_path):
     assert not page.exception
     assert _texts(page.info).count("Not evaluated — no price data.") == 3
     assert "No tickers currently pass" not in _texts(page.info) + _texts(page.warning)
+
+
+@pytest.mark.parametrize("sector_map_works", [True, False])
+def test_match_is_split_by_sector(net, page, monkeypatch, sector_map_works):
+    everything_matches = lambda results, rs_min: {
+        "stage2": results, "minervini": results, "match": results, "minervini_display": results, "fallback": None}
+    monkeypatch.setattr("src.trading.screen_tables.build_tables", everything_matches)
+    mapping = {t: "Energy" if i < 8 else "Utilities" for i, t in enumerate(POOL[:10])} if sector_map_works else {}
+    monkeypatch.setattr(market_index, "get_sp500_sector_map", lambda: mapping)
+    page.run()
+    assert not page.exception
+    headings = [m.value for m in page.markdown if m.value.startswith("#####")]
+    tables = [d.value["Ticker"].tolist() for d in page.dataframe][2:]
+    if sector_map_works:
+        assert headings == ["##### Energy (top 5 of 8)", "##### Utilities (2)", "##### Unclassified (top 5 of 15)"]
+        assert [len(t) for t in tables] == [5, 2, 5]
+        assert set(tables[0]) <= set(POOL[:8]) and set(tables[1]) == set(POOL[8:10])
+    else:
+        assert headings == [] and [sorted(t) for t in tables] == [POOL]
+        assert "sector list is unavailable" in _texts(page.warning)

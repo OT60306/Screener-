@@ -4,7 +4,7 @@ functions on scan_universe(..., timeframe="week") output:
 
 1. Stage 2 + Mansfield — cycle stage 2 and Mansfield RS positive or rising
 2. Minervini — RS Rating above a minimum, ranked by Match % > VDU > patterns
-3. Match — tickers that pass both
+3. Match — tickers that pass both, shown as the leaders of each sector
 
 All three start from the same liquidity-eligible rows. Table 2 alone has a
 display fallback when nothing passes; it never feeds Table 3.
@@ -105,6 +105,25 @@ def build_tables(results: pd.DataFrame, rs_min: float) -> dict:
         "minervini_display": display,
         "fallback": fallback,
     }
+
+
+UNCLASSIFIED = "Unclassified"
+
+
+def sector_leaders(match: pd.DataFrame, sectors: dict[str, str], top_n: int) -> list[dict]:
+    """Table 3's sub-tables: [{"sector", "total", "leaders"}], where leaders =
+    the sector's `top_n` matches by RS Rating, then Mansfield RS. Sectors with
+    the most matches first (ties: the stronger top stock); tickers without a
+    known sector go last, as "Unclassified"."""
+    ranked = match.assign(
+        _sector=match["ticker"].map(sectors).fillna(UNCLASSIFIED),
+        _rs=_numeric(match, "rs_rating"), _mrs=_numeric(match, "mansfield_rs"),
+    ).sort_values(["_rs", "_mrs"], ascending=[False, False], kind="mergesort")
+    groups = [
+        {"sector": name, "total": len(g), "leaders": g.head(top_n).drop(columns=["_sector", "_rs", "_mrs"])}
+        for name, g in ranked.groupby("_sector", sort=False)  # in order of each sector's top stock
+    ]
+    return sorted(groups, key=lambda g: (g["sector"] == UNCLASSIFIED, -g["total"]))
 
 
 def detail_tickers(tables: dict, first: str | None = None) -> list[str]:

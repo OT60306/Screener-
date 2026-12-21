@@ -3,7 +3,7 @@ import streamlit as st
 
 from src.common.config import load_config
 from src.common.universe import load_universe
-from src.common.market_index import get_broad_market_universe
+from src.common.market_index import get_broad_market_universe, get_sp500_sector_map
 from src.common.charts import render_price_chart
 from src.common.checklist import TREND_TEMPLATE_LABELS_WEEKLY, render_checklist
 from src.common.format import fmt, fmt_pct, fmt_mixed, render_kv_rows, stage_header, status_badge_html, verdict_badge
@@ -11,7 +11,7 @@ from src.common.stage_cycle_view import SLOPE_TEXT, render_weekly_reads
 from src.market.stage_cycle import STAGE_NAMES
 from src.trading.report import scan_universe, stock_detail
 from src.trading.scan_cache import download_limit, get_scan, last_refresh_outcome, price_source_down, refresh
-from src.trading.screen_tables import build_tables, detail_tickers
+from src.trading.screen_tables import build_tables, detail_tickers, sector_leaders
 
 TIMEFRAME = "week"  # this page is weekly-only
 
@@ -246,12 +246,26 @@ st.caption(
     "detail view below for each pattern's historical win rate)."
 )
 
-st.subheader(f"3. Match ({len(tables['match'])})")
-st.caption("Tickers that pass both table 1 and table 2, in table 2's order.")
+leaders_cfg = cfg.get("trading", {}).get("weekly", {}).get("sector_leaders", {})
+top_n = leaders_cfg.get("top_n", 5)
+st.subheader(f"3. Match — sector leaders ({len(tables['match'])} matches)")
+st.caption(f"Tickers that pass both table 1 and table 2, split by GICS sector: the top {top_n} of each sector by "
+           "RS Rating, then Mansfield RS. Sectors with the most matches come first.")
 if tables["match"].empty:
     st.info(not_evaluated or "No tickers currently pass both tables.")
 else:
-    _show_table(tables["match"], MATCH_COLS)
+    sp500_sectors = get_sp500_sector_map()
+    if not sp500_sectors:
+        st.warning("The S&P 500 sector list is unavailable right now, so most matches can't be assigned to a sector. "
+                   "Showing all matches in one table instead.")
+        _show_table(tables["match"], MATCH_COLS)
+    else:
+        sectors = {**leaders_cfg.get("other_tickers", {}), **sp500_sectors}
+        for group in sector_leaders(tables["match"], sectors, top_n):
+            shown = len(group["leaders"])
+            count = f"top {shown} of {group['total']}" if shown < group["total"] else f"{shown}"
+            st.markdown(f"##### {group['sector']} ({count})")
+            _show_table(group["leaders"], MATCH_COLS)
 
 st.divider()
 st.subheader("Stock detail")

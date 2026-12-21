@@ -82,6 +82,25 @@ trading:
       direction_weeks: 4              # line up/down = now vs. this many weeks earlier
     support_resistance:
       zigzag_pct_threshold: 8.0       # % reversal that confirms a weekly swing high/low
+    sector_leaders:                   # Table 3: the strongest matches of each GICS sector
+      top_n: 5
+      other_tickers:                  # scanned tickers outside the S&P 500 table the sectors come from;
+        ALAB: "Information Technology"   # one missing here is shown as "Unclassified"
+        ALNY: "Health Care"
+        ARM: "Information Technology"
+        ASML: "Information Technology"
+        CCEP: "Consumer Staples"
+        CRWV: "Information Technology"
+        FER: "Industrials"
+        MELI: "Consumer Discretionary"
+        MSTR: "Information Technology"
+        NBIS: "Information Technology"
+        PDD: "Consumer Discretionary"
+        RKLB: "Industrials"
+        SHOP: "Information Technology"
+        SPCX: "Industrials"
+        TRI: "Industrials"
+        TSM: "Information Technology"
     patterns:
       cup_with_handle:
         lookback_bars: 68             # weeks (~340 trading days)

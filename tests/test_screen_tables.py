@@ -55,6 +55,19 @@ def test_minervini_ranking_is_match_then_vdu_then_patterns():
     assert t["fallback"] is None and _tickers(t["minervini_display"]) == ["A", "B", "C", "D"]
 
 
+def test_sector_leaders_take_the_top_of_each_sector_by_rs_rating():
+    tech = [_row(f"T{i}", rs=90.0 + i, match=100 - i) for i in range(7)]
+    match = _tables(*tech, _row("H1", rs=99.5), _row("E1", rs=91), _row("NEW1", rs=99.9), _row("NEW2", rs=99.8),
+                    _row("TIE", rs=96.0, mrs=50))["match"]
+    sectors = {**{f"T{i}": "Tech" for i in range(7)}, "TIE": "Tech", "H1": "Health", "E1": "Energy"}
+    groups = tb.sector_leaders(match, sectors, 5)
+    assert [(g["sector"], g["total"]) for g in groups] == [
+        ("Tech", 8), ("Health", 1), ("Energy", 1), (tb.UNCLASSIFIED, 2)]
+    assert _tickers(groups[0]["leaders"]) == ["TIE", "T6", "T5", "T4", "T3"]
+    assert list(groups[0]["leaders"].columns) == list(match.columns)
+    assert tb.sector_leaders(match.iloc[:0], sectors, 5) == []
+
+
 def test_match_is_intersection_in_minervini_order():
     t = _tables(_row("A", match=80, mrs=99), _row("B", match=100, mrs=1), _row("ONLY1", rs=50), _row("ONLY2", stage=4))
     assert _tickers(t["stage2"])[0] == "A"

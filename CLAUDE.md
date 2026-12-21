@@ -114,7 +114,8 @@ src/market/
 - "View Health" link → Page 3, same ticker
 - The page is weekly-only (`config.yaml` → `trading.weekly`) and shows three
   tables (`screen_tables.py`): Stage 2 + Mansfield RS, Minervini, and the
-  tickers in both. Cycle stage (WMA30), Mansfield RS and support/resistance
+  tickers in both, split into sub-tables of each GICS sector's top 5 by RS
+  Rating (`sector_leaders`). Cycle stage (WMA30), Mansfield RS and support/resistance
   come from `weekly_reads.py`; support/resistance never filters
 
 ### Criteria (unchanged from before)
