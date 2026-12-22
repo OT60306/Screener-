@@ -6,6 +6,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from src.common import data_fetch as dfh
+from src.common.config import load_config
 from src.common import market_index, universe
 from src.trading import report
 from src.trading import scan_cache as sc
@@ -164,7 +165,12 @@ def test_match_is_split_by_sector(net, page, monkeypatch, sector_map_works):
     headings = [m.value for m in page.markdown if m.value.startswith("#####")]
     tables = [d.value["Ticker"].tolist() for d in page.dataframe][2:]
     if sector_map_works:
-        assert headings == ["##### Energy (top 5 of 8)", "##### Utilities (2)", "##### Unclassified (top 5 of 15)"]
+        empty = [f"##### {i['name']} (0)" for i in load_config()["stage_cycle"]["sectors"]
+                 if i["name"] not in ("Energy", "Utilities")]
+        assert headings == ["##### Energy (top 5 of 8)", "##### Utilities (2)", *empty,
+                            "##### Unclassified (top 5 of 15)"]
+        assert len(empty) == 9
+        assert _texts(page.caption).count("No stock in this sector passes both tables right now.") == 9
         assert [len(t) for t in tables] == [5, 2, 5]
         assert set(tables[0]) <= set(POOL[:8]) and set(tables[1]) == set(POOL[8:10])
     else:

@@ -110,11 +110,13 @@ def build_tables(results: pd.DataFrame, rs_min: float) -> dict:
 UNCLASSIFIED = "Unclassified"
 
 
-def sector_leaders(match: pd.DataFrame, sectors: dict[str, str], top_n: int) -> list[dict]:
+def sector_leaders(match: pd.DataFrame, sectors: dict[str, str], top_n: int,
+                   all_sectors: list[str] | None = None) -> list[dict]:
     """Table 3's sub-tables: [{"sector", "total", "leaders"}], where leaders =
     the sector's `top_n` matches by RS Rating, then Mansfield RS. Sectors with
-    the most matches first (ties: the stronger top stock); tickers without a
-    known sector go last, as "Unclassified"."""
+    the most matches first (ties: the stronger top stock); then every sector in
+    `all_sectors` that has no match (total 0, empty leaders), in that order;
+    tickers without a known sector go last, as "Unclassified"."""
     ranked = match.assign(
         _sector=match["ticker"].map(sectors).fillna(UNCLASSIFIED),
         _rs=_numeric(match, "rs_rating"), _mrs=_numeric(match, "mansfield_rs"),
@@ -123,7 +125,12 @@ def sector_leaders(match: pd.DataFrame, sectors: dict[str, str], top_n: int) -> 
         {"sector": name, "total": len(g), "leaders": g.head(top_n).drop(columns=["_sector", "_rs", "_mrs"])}
         for name, g in ranked.groupby("_sector", sort=False)  # in order of each sector's top stock
     ]
-    return sorted(groups, key=lambda g: (g["sector"] == UNCLASSIFIED, -g["total"]))
+    groups = sorted(groups, key=lambda g: (g["sector"] == UNCLASSIFIED, -g["total"]))
+    present = {g["sector"] for g in groups}
+    empty = [{"sector": name, "total": 0, "leaders": match.iloc[:0]}
+             for name in (all_sectors or []) if name not in present and name != UNCLASSIFIED]
+    split = len(groups) - (UNCLASSIFIED in present)  # keep Unclassified last
+    return groups[:split] + empty + groups[split:]
 
 
 def detail_tickers(tables: dict, first: str | None = None) -> list[str]:

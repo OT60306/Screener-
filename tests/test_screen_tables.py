@@ -68,6 +68,17 @@ def test_sector_leaders_take_the_top_of_each_sector_by_rs_rating():
     assert tb.sector_leaders(match.iloc[:0], sectors, 5) == []
 
 
+def test_sector_leaders_list_every_sector_with_empty_ones_before_unclassified():
+    match = _tables(_row("H1", rs=99), _row("E1", rs=91), _row("E2", rs=92), _row("NEW1", rs=99.9))["match"]
+    sectors = {"H1": "Health", "E1": "Energy", "E2": "Energy"}
+    groups = tb.sector_leaders(match, sectors, 5, ["Tech", "Health", "Energy", "Utilities"])
+    assert [(g["sector"], g["total"]) for g in groups] == [
+        ("Energy", 2), ("Health", 1), ("Tech", 0), ("Utilities", 0), (tb.UNCLASSIFIED, 1)]
+    assert groups[2]["leaders"].empty and list(groups[2]["leaders"].columns) == list(match.columns)
+    no_match = tb.sector_leaders(match.iloc[:0], sectors, 5, ["Tech"])
+    assert [(g["sector"], g["total"]) for g in no_match] == [("Tech", 0)]
+
+
 def test_match_is_intersection_in_minervini_order():
     t = _tables(_row("A", match=80, mrs=99), _row("B", match=100, mrs=1), _row("ONLY1", rs=50), _row("ONLY2", stage=4))
     assert _tickers(t["stage2"])[0] == "A"

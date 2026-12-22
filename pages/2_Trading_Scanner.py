@@ -250,7 +250,8 @@ leaders_cfg = cfg.get("trading", {}).get("weekly", {}).get("sector_leaders", {})
 top_n = leaders_cfg.get("top_n", 5)
 st.subheader(f"3. Match — sector leaders ({len(tables['match'])} matches)")
 st.caption(f"Tickers that pass both table 1 and table 2, split by GICS sector: the top {top_n} of each sector by "
-           "RS Rating, then Mansfield RS. Sectors with the most matches come first.")
+           "RS Rating, then Mansfield RS. Sectors with the most matches come first; every sector on Sector "
+           "Screening is listed, including those with no match.")
 if tables["match"].empty:
     st.info(not_evaluated or "No tickers currently pass both tables.")
 else:
@@ -261,11 +262,15 @@ else:
         _show_table(tables["match"], MATCH_COLS)
     else:
         sectors = {**leaders_cfg.get("other_tickers", {}), **sp500_sectors}
-        for group in sector_leaders(tables["match"], sectors, top_n):
+        all_sectors = [item["name"] for item in cfg.get("stage_cycle", {}).get("sectors", [])]
+        for group in sector_leaders(tables["match"], sectors, top_n, all_sectors):
             shown = len(group["leaders"])
             count = f"top {shown} of {group['total']}" if shown < group["total"] else f"{shown}"
             st.markdown(f"##### {group['sector']} ({count})")
-            _show_table(group["leaders"], MATCH_COLS)
+            if group["total"]:
+                _show_table(group["leaders"], MATCH_COLS)
+            else:
+                st.caption("No stock in this sector passes both tables right now.")
 
 st.divider()
 st.subheader("Stock detail")
