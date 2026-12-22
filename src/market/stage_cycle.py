@@ -231,7 +231,8 @@ def _cycle_for(ticker: str, net_adv: Optional[pd.Series], sc: dict) -> dict:
         ad_divergence(weekly["Close"], breadth["ad_line_weekly"])
         if breadth and weekly is not None else None
     )
-    return {"ticker": ticker, "weekly": weekly, "trend": trend, "breadth": breadth, "divergence": divergence}
+    return {"ticker": ticker, "daily": daily, "weekly": weekly, "trend": trend, "breadth": breadth,
+            "divergence": divergence}
 
 
 def build_stage_cycle(cfg: dict, ticker: str) -> dict:
@@ -260,4 +261,6 @@ def build_sector_cycles(cfg: dict) -> dict:
         r["sector"] = name
         r["breadth_n"] = counts.get(name, 0)
         rows.append(r)
-    return {"sectors": rows, "breadth_fresh": fresh}
+    bench = str(sc.get("rotation", {}).get("benchmark", "SPY"))
+    bench_daily = get_price_history(bench, ttl_hours=float(sc.get("price_ttl_hours", 0.25)))
+    return {"sectors": rows, "breadth_fresh": fresh, "benchmark": bench, "benchmark_daily": bench_daily}

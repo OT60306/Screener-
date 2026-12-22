@@ -204,3 +204,126 @@ def stage_cycle_chart(ticker: str, weekly: pd.DataFrame, wma_series: pd.Series |
     fig.update_xaxes(gridcolor="rgba(27,25,49,0.10)", fixedrange=True, tickfont=dict(color="#000000"))
     fig.update_yaxes(gridcolor="rgba(27,25,49,0.10)", fixedrange=True, tickfont=dict(color="#000000"))
     return fig
+
+
+# ------------------------------------------------------- sector rotation
+# Quadrant colors (validated for colour-blind separation on white); every
+# point also carries its ETF label, so colour is never the only cue.
+QUADRANT_COLORS = {"Leading": "#089981", "Weakening": "#D99000", "Lagging": "#F23645", "Improving": "#2F6FDB"}
+_INK, _GRID, _MUTED = "#1B1931", "rgba(27,25,49,0.10)", "#6B6880"
+STAGE_COLORS = {1: "#8A8799", 2: UP_COLOR, 3: "#D99000", 4: DOWN_COLOR}
+
+
+def _white_layout(fig: go.Figure, height: int, **kw) -> go.Figure:
+    fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), dragmode=False,
+                      paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color=_INK, size=12),
+                      showlegend=False, **kw)
+    fig.update_layout(title_font_color=_INK, title_x=0.01, title_xanchor="left")
+    fig.update_xaxes(gridcolor=_GRID, zeroline=False, fixedrange=True, tickfont=dict(color=_INK), automargin=True)
+    fig.update_yaxes(gridcolor=_GRID, zeroline=False, fixedrange=True, tickfont=dict(color=_INK), automargin=True)
+    return fig
+
+
+def rotation_map_chart(rows: list[dict], benchmark: str) -> go.Figure:
+    """RRG-style map: x = RS-Ratio, y = RS-Momentum (both centred on 100),
+    one trail per sector ending in a labelled dot at the latest week."""
+    fig = go.Figure()
+    xs, ys = [100.0], [100.0]
+    for r in rows:
+        t = r.get("rrg_tail")
+        if t is None or t.empty:
+            continue
+        xs += list(t["rs_ratio"]); ys += list(t["rs_momentum"])
+        color = QUADRANT_COLORS[r["quadrant"]]
+        fig.add_trace(go.Scatter(x=t["rs_ratio"], y=t["rs_momentum"], mode="lines+markers",
+                                 line=dict(color=color, width=2), opacity=0.45,
+                                 marker=dict(size=4, color=color), hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[t["rs_ratio"].iloc[-1]], y=[t["rs_momentum"].iloc[-1]], mode="markers+text",
+                                 marker=dict(size=13, color=color, line=dict(color="#FFFFFF", width=2)),
+                                 text=[r["etf"]], textposition="top center",
+                                 textfont=dict(color=_INK, size=12)))
+    pad_x = max(abs(v - 100) for v in xs) * 1.15 + 0.5
+    pad_y = max(abs(v - 100) for v in ys) * 1.15 + 0.5
+    x0, x1, y0, y1 = 100 - pad_x, 100 + pad_x, 100 - pad_y, 100 + pad_y
+    shade = {"Leading": (100, x1, 100, y1), "Weakening": (100, x1, y0, 100),
+             "Lagging": (x0, 100, y0, 100), "Improving": (x0, 100, 100, y1)}
+    corner = {"Leading": (x1, y1, "right", "top"), "Weakening": (x1, y0, "right", "bottom"),
+              "Lagging": (x0, y0, "left", "bottom"), "Improving": (x0, y1, "left", "top")}
+    for q, (a, b, c, d) in shade.items():
+        fig.add_shape(type="rect", x0=a, x1=b, y0=c, y1=d, line_width=0, layer="below",
+                      fillcolor=QUADRANT_COLORS[q], opacity=0.07)
+        x, y, xa, ya = corner[q]
+        fig.add_annotation(x=x, y=y, text=f"<b>{q}</b>", showarrow=False, xanchor=xa, yanchor=ya,
+                           font=dict(color=QUADRANT_COLORS[q], size=14))
+    fig.add_hline(y=100, line_color="rgba(27,25,49,0.45)", line_width=1)
+    fig.add_vline(x=100, line_color="rgba(27,25,49,0.45)", line_width=1)
+    _white_layout(fig, 560, title=dict(text=f"Rotation map vs {benchmark} — trail = last weeks, dot = this week",
+                                       font=dict(size=14)))
+    fig.update_xaxes(range=[x0, x1], title=dict(text="RS-Ratio  (right = stronger than " + benchmark + ")",
+                                                font=dict(color=_MUTED)))
+    fig.update_yaxes(range=[y0, y1], title=dict(text="RS-Momentum  (up = gaining strength)",
+                                                font=dict(color=_MUTED)))
+    return fig
+
+
+def sector_strength_chart(rows: list[dict], benchmark: str) -> go.Figure:
+    """Horizontal bars of Mansfield RS, strongest on top, each labelled with
+    the sector's stage and the RS line's direction."""
+    data = sorted([r for r in rows if r.get("mansfield") is not None], key=lambda r: r["mansfield"])
+    arrow = {"up": "▲", "down": "▼", "flat": "■"}
+    fig = go.Figure(go.Bar(
+        x=[r["mansfield"] for r in data], y=[f"{r['sector']} ({r['etf']})" for r in data], orientation="h",
+        marker=dict(color=[UP_COLOR if r["mansfield"] > 0 else DOWN_COLOR for r in data], cornerradius=4),
+        text=[f"{r['mansfield']:+.1f} {arrow.get(r['mansfield_direction'], '')} · Stage {r['stage'] or '?'}"
+              for r in data],
+        textposition="outside", textfont=dict(color=_INK, size=12), cliponaxis=False,
+    ))
+    fig.add_vline(x=0, line_color="rgba(27,25,49,0.5)", line_width=1)
+    vmax = max([abs(r["mansfield"]) for r in data] or [1]) * 1.6
+    _white_layout(fig, 60 + 34 * max(len(data), 1),
+                  title=dict(text=f"Strength — Mansfield RS vs {benchmark} (▲▼ = line direction over 4 wk)",
+                             font=dict(size=14)), bargap=0.25)
+    fig.update_xaxes(range=[-vmax, vmax])
+    return fig
+
+
+def sector_performance_heatmap(rows: list[dict], benchmark: str) -> go.Figure:
+    """Sector return minus benchmark return, per window. Rows in the order
+    given; every cell carries its number so colour is never the only cue."""
+    labels = ["Today"] + list((rows[0]["performance"] if rows else {}).keys())
+    z = [[r["day_vs_bench"]] + list(r["performance"].values()) for r in rows]
+    text = [["n/a" if v is None else f"{v:+.1f}%" for v in zr] for zr in z]
+    vals = [abs(v) for zr in z for v in zr if v is not None]
+    lim = max(vals or [1])
+    fig = go.Figure(go.Heatmap(
+        z=[[float("nan") if v is None else v for v in zr] for zr in z], x=labels,
+        y=[f"{r['sector']} ({r['etf']})" for r in rows], text=text, texttemplate="%{text}",
+        textfont=dict(size=12), zmin=-lim, zmax=lim, zmid=0, showscale=False, xgap=2, ygap=2,
+        colorscale=[[0, DOWN_COLOR], [0.5, "#F2F1F4"], [1, UP_COLOR]],
+    ))
+    _white_layout(fig, 60 + 34 * max(len(rows), 1),
+                  title=dict(text=f"Return vs {benchmark} (percentage points) — green = beat {benchmark}",
+                             font=dict(size=14)))
+    fig.update_layout(margin=dict(l=10, r=10, t=60, b=10))
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(side="bottom", showgrid=False, ticks="")
+    fig.update_yaxes(ticks="")
+    return fig
+
+
+def money_flow_chart(rows: list[dict], days: int) -> go.Figure:
+    """Chaikin Money Flow per sector ETF, highest on top."""
+    data = sorted([r for r in rows if r.get("cmf") is not None], key=lambda r: r["cmf"])
+    fig = go.Figure(go.Bar(
+        x=[r["cmf"] for r in data], y=[f"{r['sector']} ({r['etf']})" for r in data], orientation="h",
+        marker=dict(color=[UP_COLOR if r["cmf"] > 0 else DOWN_COLOR for r in data], cornerradius=4),
+        text=[f"{r['cmf']:+.2f}" for r in data], textposition="outside",
+        textfont=dict(color=_INK, size=12), cliponaxis=False,
+    ))
+    fig.add_vline(x=0, line_color="rgba(27,25,49,0.5)", line_width=1)
+    vmax = max([abs(r["cmf"]) for r in data] or [0.1]) * 1.4
+    _white_layout(fig, 60 + 34 * max(len(data), 1),
+                  title=dict(text=f"Money flow — Chaikin Money Flow, {days} days (+ = buying pressure)",
+                             font=dict(size=14)), bargap=0.25)
+    fig.update_xaxes(range=[-vmax, vmax])
+    return fig
