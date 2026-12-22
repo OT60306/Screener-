@@ -95,8 +95,12 @@ def chaikin_money_flow(daily: Optional[pd.DataFrame], window: int = 20) -> Optio
     return float((mult.fillna(0) * vol).sum() / vol.sum())
 
 
-def flow_read(quad: Optional[str], momentum_rising: Optional[bool], cmf: Optional[float]) -> str:
-    """Plain-language verdict used in the summary: Inflow / Outflow / Mixed."""
+def flow_read(quad: Optional[str], momentum_rising: Optional[bool], cmf: Optional[float]) -> Optional[str]:
+    """Plain-language verdict used in the summary: Inflow / Outflow / Mixed, or
+    None when the rotation map couldn't be computed (not the same as Mixed).
+    A missing CMF doesn't block a verdict; the page labels those "(no CMF)"."""
+    if quad is None:
+        return None
     rotating_in = quad in ("Improving", "Leading") and momentum_rising
     rotating_out = quad in ("Weakening", "Lagging") and momentum_rising is False
     if rotating_in and (cmf is None or cmf > 0):
@@ -104,6 +108,10 @@ def flow_read(quad: Optional[str], momentum_rising: Optional[bool], cmf: Optiona
     if rotating_out and (cmf is None or cmf < 0):
         return "Outflow"
     return "Mixed"
+
+
+def _last_date(df: Optional[pd.DataFrame]):
+    return None if df is None or df.empty else df.index[-1]
 
 
 def sector_rotation_rows(rows: list[dict], bench_daily: Optional[pd.DataFrame], cfg: dict) -> list[dict]:
@@ -150,6 +158,13 @@ def sector_rotation_rows(rows: list[dict], bench_daily: Optional[pd.DataFrame], 
             "performance": perf,
             "cmf": cmf,
             "flow": flow_read(quad, mom_rising, cmf),
-            "as_of": None if weekly is None or weekly.empty else weekly.index[-1],
+            "as_of": _last_date(weekly),
+            # week the relative reads actually end on (ETF and benchmark both have it)
+            "relative_as_of": None if rrg is None else rrg.index[-1],
+            # benchmark history ends before this ETF's: relative reads are dated
+            "benchmark_lags": bool(_last_date(weekly) is not None and _last_date(bench_weekly) is not None
+                                   and _last_date(bench_weekly) < _last_date(weekly))
+                              or bool(_last_date(daily) is not None and _last_date(bench_daily) is not None
+                                      and _last_date(bench_daily) < _last_date(daily)),
         })
     return out

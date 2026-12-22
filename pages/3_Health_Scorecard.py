@@ -20,8 +20,11 @@ rows = sectors["sectors"]
 bench = sectors["benchmark"]
 
 
-def _names(items: list[dict]) -> str:
-    return ", ".join(f"{r['sector']} ({r['etf']})" for r in items) or "None right now"
+def _names(items: list[dict], no_cmf_note: bool = False) -> str:
+    return ", ".join(
+        f"{r['sector']} ({r['etf']})" + (" (no CMF)" if no_cmf_note and r.get("cmf") is None else "")
+        for r in items
+    ) or "None right now"
 
 
 if not rows:
@@ -31,34 +34,60 @@ else:
 
     # ---------------------------------------------------------- summary
     st.subheader("Sector Rotation — where the money is moving")
-    fetched = [r["daily"].attrs.get("fetched_at") for r in rows if r.get("daily") is not None]
+    frames = [r.get("daily") for r in rows] + [sectors["benchmark_daily"]]
+    fetched = [d.attrs.get("fetched_at") for d in frames if d is not None]
     fetched = [t for t in fetched if t is not None]
     st.caption(
         f"Near real-time: prices refresh every {float(cfg.get('stage_cycle', {}).get('price_ttl_hours', 0.25)) * 60:.0f} "
         "min from Yahoo Finance (quotes are about 15 min delayed). This week's bar is still open, so this week's "
-        "points move during the session."
-        + (f" Prices downloaded {min(fetched).tz_convert('Asia/Bangkok'):%Y-%m-%d %H:%M} Bangkok time." if fetched else "")
+        "points move during the session. Each ticker refreshes on its own, so sector and "
+        f"{bench} prices can be a few minutes apart."
+        + (f" Oldest price download {min(fetched).tz_convert('Asia/Bangkok'):%Y-%m-%d %H:%M} Bangkok time." if fetched else "")
     )
     if sectors["benchmark_daily"] is None:
         st.warning(f"{bench} data is unavailable, so the rotation map, strength and return-vs-{bench} reads "
                    "can't be computed. Stage and money flow are still shown.")
+    lag_rows = [r for r in rot if r["benchmark_lags"]]
+    # a lag inside the same week is just a day (each ticker's cache refreshes on its own)
+    lagging = [r for r in lag_rows if r["relative_as_of"] is None or r["relative_as_of"] < r["as_of"]]
+    if lag_rows and not lagging:
+        st.caption(f"{bench}'s latest daily bar is a day behind some sector ETFs; Today and this week's reads use "
+                   "the latest day both have.")
+    if lagging:
+        dates = sorted({r["relative_as_of"] for r in lagging if r["relative_as_of"] is not None})
+        st.warning(
+            f"{bench} price history ends before the sector ETFs' (live {bench} download failed, older cached data used). "
+            "Rotation map, strength and return-vs-" + bench + " reads"
+            + (f" are as of the week ending {dates[0]:%Y-%m-%d}" if dates else " may be out of date")
+            + ", not this week."
+        )
+    no_rotation = [r for r in rot if r["quadrant"] is None]
+    rotation_ok = len(no_rotation) < len(rot)
+    if not rotation_ok and sectors["benchmark_daily"] is not None:
+        st.warning(f"No sector has enough price history shared with {bench} to place it on the rotation map, "
+                   "so the rotation summary shows n/a.")
 
     c1, c2, c3 = st.columns(3)
     with c1:
         st.markdown("**💰 Money rotating in**")
-        st.write(_names([r for r in rot if r["flow"] == "Inflow"]))
-        st.caption(f"Improving or Leading on the map, momentum rising this week, and money flow not negative.")
+        st.write(_names([r for r in rot if r["flow"] == "Inflow"], no_cmf_note=True) if rotation_ok else "n/a")
+        st.caption("Improving or Leading on the map, momentum rising this week, and Chaikin money flow above 0 "
+                   "(or not available — marked \"no CMF\").")
     with c2:
         st.markdown("**💪 Strongest — Leading**")
-        st.write(_names(sorted([r for r in rot if r["quadrant"] == "Leading"], key=lambda r: -(r["mansfield"] or 0))))
+        st.write(_names(sorted([r for r in rot if r["quadrant"] == "Leading"], key=lambda r: -(r["mansfield"] or 0)))
+                 if rotation_ok else "n/a")
         st.caption(f"Beating {bench} and still gaining.")
     with c3:
         st.markdown("**⚠️ Weakest — Lagging**")
-        st.write(_names(sorted([r for r in rot if r["quadrant"] == "Lagging"], key=lambda r: r["mansfield"] or 0)))
+        st.write(_names(sorted([r for r in rot if r["quadrant"] == "Lagging"], key=lambda r: r["mansfield"] or 0))
+                 if rotation_ok else "n/a")
         st.caption(f"Trailing {bench} and still losing ground.")
     out_now = [r for r in rot if r["flow"] == "Outflow"]
     if out_now:
-        st.markdown(f"**Money rotating out:** {_names(out_now)}")
+        st.markdown(f"**Money rotating out:** {_names(out_now, no_cmf_note=True)}")
+    if no_rotation and rotation_ok:
+        st.caption(f"Rotation unavailable (not enough shared {bench} history or price data missing): {_names(no_rotation)}")
 
     st.markdown("**Stage of each sector (Weinstein, weekly)**")
     cols = st.columns(4)

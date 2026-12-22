@@ -99,7 +99,8 @@ def test_flow_read():
     assert sr.flow_read("Leading", True, -0.2) == "Mixed"
     assert sr.flow_read("Lagging", False, -0.1) == "Outflow"
     assert sr.flow_read("Weakening", True, -0.1) == "Mixed"
-    assert sr.flow_read(None, None, None) == "Mixed"
+    assert sr.flow_read(None, None, None) is None  # not computable is not "Mixed"
+    assert sr.flow_read(None, True, 0.5) is None
 
 
 def test_sector_rotation_rows_end_to_end_and_missing_benchmark():
@@ -116,10 +117,65 @@ def test_sector_rotation_rows_end_to_end_and_missing_benchmark():
     assert out["quadrant"] in sr.QUADRANTS
     assert out["mansfield"] > 0
     assert out["performance"]["1M"] > 0
-    assert out["rrg_tail"] is not None and len(out["rrg_tail"]) <= 8
+    assert out["rrg_tail"] is not None and len(out["rrg_tail"]) == 5  # default tail_weeks
+    assert out["benchmark_lags"] is False
+    assert out["relative_as_of"] == out["as_of"]
 
     no_bench = sr.sector_rotation_rows(rows, None, cfg)[0]
     assert no_bench["quadrant"] is None and no_bench["mansfield"] is None
     assert no_bench["performance"] == {"1W": None, "1M": None}
     assert no_bench["cmf"] is not None
-    assert no_bench["flow"] == "Mixed"
+    assert no_bench["flow"] is None
+    assert no_bench["relative_as_of"] is None and no_bench["benchmark_lags"] is False
+
+
+def test_rrg_with_smoothing_keeps_steady_lead_at_momentum_100():
+    bench = _weekly([100.0] * 80)
+    etf = _weekly(100 * 1.01 ** np.arange(80))
+    last = sr.rrg_series(etf, bench, 26, 4, smooth_weeks=3).iloc[-1]
+    assert last["rs_ratio"] > 100
+    assert abs(last["rs_momentum"] - 100) < 0.01
+
+
+def test_rrg_smoothing_lags_a_sudden_jump():
+    bench = _weekly([100.0] * 60)
+    closes = [100.0] * 59 + [110.0]
+    raw = sr.rrg_series(_weekly(closes), bench, 26, 4, smooth_weeks=1).iloc[-1]
+    smooth = sr.rrg_series(_weekly(closes), bench, 26, 4, smooth_weeks=3).iloc[-1]
+    assert 100 < smooth["rs_ratio"] < raw["rs_ratio"]
+
+
+def test_stale_benchmark_is_flagged_and_dated():
+    from src.trading.indicators import resample_weekly
+    days = 520
+    etf_d = _daily(100 * 1.001 ** np.arange(days))
+    bench_d = _daily(np.full(days, 100.0)).iloc[:-15]  # benchmark stops 3 weeks early
+    rows = [{"sector": "Tech", "ticker": "XLK", "daily": etf_d, "weekly": resample_weekly(etf_d), "trend": None}]
+    out = sr.sector_rotation_rows(rows, bench_d, {})[0]
+    assert out["benchmark_lags"] is True
+    assert out["relative_as_of"] < out["as_of"]
+
+
+def test_charts_handle_empty_and_all_none_rows():
+    from src.common import charts
+    blank = {"sector": "Tech", "etf": "XLK", "stage": None, "quadrant": None, "rrg_tail": None,
+             "mansfield": None, "mansfield_direction": None, "day_vs_bench": None,
+             "performance": {"1W": None, "1M": None}, "cmf": None}
+    zero = {**blank, "mansfield": 0.0, "cmf": 0.0, "day_vs_bench": 0.0, "performance": {"1W": 0.0, "1M": 0.0}}
+    for rows in ([], [blank], [zero]):
+        charts.rotation_map_chart(rows, "SPY")
+        charts.sector_strength_chart(rows, "SPY")
+        charts.money_flow_chart(rows, 20)
+        charts.sector_performance_heatmap(rows, "SPY")
+    heat = charts.sector_performance_heatmap([zero], "SPY")
+    assert heat.data[0].zmax > 0  # all-zero data still gets a usable colour range
+
+
+def test_build_sector_cycles_returns_benchmark(monkeypatch):
+    from src.market import stage_cycle as sc
+    monkeypatch.setattr(sc, "_fetch_breadth", lambda ttl: ({}, False, {}))
+    monkeypatch.setattr(sc, "get_price_history", lambda t, ttl_hours=0.25: None)
+    out = sc.build_sector_cycles({"stage_cycle": {"sectors": [{"name": "Energy", "etf": "XLE"}],
+                                                  "rotation": {"benchmark": "QQQ"}}})
+    assert out["benchmark"] == "QQQ" and out["benchmark_daily"] is None
+    assert out["sectors"][0]["daily"] is None

@@ -279,7 +279,7 @@ def sector_strength_chart(rows: list[dict], benchmark: str) -> go.Figure:
         textposition="outside", textfont=dict(color=_INK, size=12), cliponaxis=False,
     ))
     fig.add_vline(x=0, line_color="rgba(27,25,49,0.5)", line_width=1)
-    vmax = max([abs(r["mansfield"]) for r in data] or [1]) * 1.6
+    vmax = max(max([abs(r["mansfield"]) for r in data] or [1]), 0.5) * 1.6
     _white_layout(fig, 60 + 34 * max(len(data), 1),
                   title=dict(text=f"Strength — Mansfield RS vs {benchmark} (▲▼ = line direction over 4 wk)",
                              font=dict(size=14)), bargap=0.25)
@@ -294,7 +294,7 @@ def sector_performance_heatmap(rows: list[dict], benchmark: str) -> go.Figure:
     z = [[r["day_vs_bench"]] + list(r["performance"].values()) for r in rows]
     text = [["n/a" if v is None else f"{v:+.1f}%" for v in zr] for zr in z]
     vals = [abs(v) for zr in z for v in zr if v is not None]
-    lim = max(vals or [1])
+    lim = max(max(vals or [1]), 0.5)
     fig = go.Figure(go.Heatmap(
         z=[[float("nan") if v is None else v for v in zr] for zr in z], x=labels,
         y=[f"{r['sector']} ({r['etf']})" for r in rows], text=text, texttemplate="%{text}",
@@ -321,7 +321,7 @@ def money_flow_chart(rows: list[dict], days: int) -> go.Figure:
         textfont=dict(color=_INK, size=12), cliponaxis=False,
     ))
     fig.add_vline(x=0, line_color="rgba(27,25,49,0.5)", line_width=1)
-    vmax = max([abs(r["cmf"]) for r in data] or [0.1]) * 1.4
+    vmax = max(max([abs(r["cmf"]) for r in data] or [0.1]), 0.05) * 1.4
     _white_layout(fig, 60 + 34 * max(len(data), 1),
                   title=dict(text=f"Money flow — Chaikin Money Flow, {days} days (+ = buying pressure)",
                              font=dict(size=14)), bargap=0.25)
