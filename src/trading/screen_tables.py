@@ -126,9 +126,10 @@ def sector_leaders(match: pd.DataFrame, sectors: dict[str, str], top_n: int,
         for name, g in ranked.groupby("_sector", sort=False)  # in order of each sector's top stock
     ]
     groups = sorted(groups, key=lambda g: (g["sector"] == UNCLASSIFIED, -g["total"]))
-    present = {g["sector"] for g in groups}
+    present = {g["sector"].strip() for g in groups}
+    names = dict.fromkeys(n.strip() for n in (all_sectors or []) if n and n.strip())  # dedupe, keep order
     empty = [{"sector": name, "total": 0, "leaders": match.iloc[:0]}
-             for name in (all_sectors or []) if name not in present and name != UNCLASSIFIED]
+             for name in names if name not in present and name != UNCLASSIFIED]
     split = len(groups) - (UNCLASSIFIED in present)  # keep Unclassified last
     return groups[:split] + empty + groups[split:]
 

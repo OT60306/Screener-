@@ -125,3 +125,21 @@ def test_benchmark_status():
     assert benchmark_status(ok.assign(mansfield_stale=[True, True, False])) == "stale"
     assert benchmark_status(ok.assign(mansfield_stale=[True, False, False])) is None
     assert benchmark_status(pd.DataFrame({"ticker": ["X"], "error": ["no price data"]})) is None
+
+
+def test_sector_leaders_all_sectors_edge_cases():
+    match = _tables(_row("H1", rs=99), _row("E1", rs=91))["match"]
+    sectors = {"H1": "Health", "E1": "Energy"}
+    groups = tb.sector_leaders(match, sectors, 5, ["Energy", " Tech ", "Tech", "", tb.UNCLASSIFIED, "Energy"])
+    assert [(g["sector"], g["total"]) for g in groups] == [("Health", 1), ("Energy", 1), ("Tech", 0)]
+
+
+def test_config_sector_names_line_up():
+    """Every sector name other_tickers uses must be one Sector Screening lists,
+    or Table 3 would show the same sector twice (one with matches, one "(0)")."""
+    from src.common.config import load_config
+    cfg = load_config()
+    names = {i["name"] for i in cfg["stage_cycle"]["sectors"]}
+    assert len(names) == len(cfg["stage_cycle"]["sectors"]) == 11
+    other = cfg["trading"]["weekly"]["sector_leaders"].get("other_tickers", {})
+    assert set(other.values()) <= names, set(other.values()) - names
