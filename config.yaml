@@ -388,6 +388,14 @@ macro_events:
     date: "2026-09-11"
     consensus: "Consensus: headline CPI +0.2% m/m, core CPI +0.3% m/m"
 
+failure:
+  # "The Failure" page — short-side candidates from the weekly Trading Scanner scan
+  # (src/trading/failure.py). Both tables: price below WMA30, Mansfield RS < 0 or pointing down.
+  min_avg_volume_50d: 1000000    # "good volume": 50-day average daily shares
+  min_price: 10.0                # low-priced stocks are hard or costly to borrow
+  max_short_ratio: 4.0           # short interest ratio (days to cover) must be below this; no data = left out
+  volume_weeks: 10               # completed weeks for the down-week / up-week volume ratio
+
 stage_cycle:
   # Market Pulse "Market Stage Cycle" panel — Weinstein-style, weekly bars.
   wma_weeks: 30                  # 30-week weighted MA (linear weights 30..1)

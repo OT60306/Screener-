@@ -112,6 +112,7 @@ def scan_columns(reads: dict) -> dict:
         "stage": reads["stage"],
         "vs_wma30_pct": trend.get("distance_pct"),
         "wma30_slope": trend.get("slope"),
+        "wma30_slope_weeks": trend.get("slope_weeks"),
         "mansfield_rs": mrs.get("value"),
         "mansfield_direction": mrs.get("direction"),
         # benchmark data ends before the stock's own latest week

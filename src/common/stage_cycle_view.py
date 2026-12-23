@@ -100,7 +100,7 @@ def _level_tile(name: str, levels: Optional[dict]) -> None:
                    f"{extreme['price']:,.2f} ({extreme['distance_pct']:+.2f}%, week ending {extreme['date']:%Y-%m-%d}).")
 
 
-def render_weekly_reads(reads: dict, benchmark: str) -> None:
+def render_weekly_reads(reads: dict, benchmark: str, role_note: Optional[str] = None) -> None:
     """Trading Scanner stock detail: cycle stage, Mansfield RS, support and
     resistance. `reads` = src/trading/weekly_reads.weekly_reads()."""
     tr, stage, mrs, levels = reads["trend"], reads["stage"], reads["mansfield"], reads["levels"]
@@ -127,7 +127,8 @@ def render_weekly_reads(reads: dict, benchmark: str) -> None:
     with col4:
         _level_tile("Resistance", levels)
     st.caption(
-        "Stage and Mansfield RS decide the Stage 2 + Mansfield and Match tables; support / resistance is informational. "
+        (role_note or "Stage and Mansfield RS decide the Stage 2 + Mansfield and Match tables; support / resistance "
+         "is informational.") + " "
         "**Stage** is a rule-based approximation from price vs. the 30-week WMA and its slope: a Stage 2 pullback below "
         "a still-rising WMA30 will read as Stage 3, and one deep enough to turn WMA30 down as Stage 4. "
         f"**Mansfield RS** compares the stock/{benchmark} price ratio with its own 52-week average (above 0 = "

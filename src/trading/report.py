@@ -19,6 +19,7 @@ from src.trading import canslim as cs
 from src.trading.market_health import evaluate_market_health
 from src.trading.screening_stages import stage1_liquidity, stage4_entry_trigger
 from src.trading.vcp import vcp_analysis
+from src.trading.failure import failure_columns
 from src.trading.weekly_reads import scan_columns, weekly_reads
 from src.trading.patterns.detect_all import detect_all_patterns, detected_pattern_short_labels
 
@@ -201,7 +202,9 @@ def scan_universe(
                 "vcp_rs_line_new_high": vcp["rs_line_new_high"],
                 "vcp_market_leader": vcp["market_leader"],
                 "patterns": patterns_label,
-                **({"vdu_week": _vdu_week(df, last_bar_open), **scan_columns(weekly_reads(df, benchmark_df, cfg))}
+                **({"vdu_week": _vdu_week(df, last_bar_open), **scan_columns(weekly_reads(df, benchmark_df, cfg)),
+                    **failure_columns(price_data.get(t), df, last_bar_open,
+                                      int(cfg.get("failure", {}).get("volume_weeks", 10)))}
                    if timeframe == "week" else {}),
             }
         )

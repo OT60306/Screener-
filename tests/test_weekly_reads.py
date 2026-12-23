@@ -183,7 +183,9 @@ def test_day_scan_schema_has_no_weekly_read_columns(monkeypatch):
     day = report.scan_universe(["AAA"], CFG)
     week = report.scan_universe(["AAA"], CFG, "week")
     added = set(week.columns) - set(day.columns)
-    assert added == {"vdu_week"} | set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
+    from src.trading.failure import failure_columns
+    assert added == ({"vdu_week"} | set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
+                     | set(failure_columns(None, None, False)))
 
 
 def test_chart_gets_rs_panel_only_when_reads_are_passed():
