@@ -15,7 +15,7 @@ from typing import Callable, Optional
 import pandas as pd
 import yfinance as yf
 
-from src.common.cache import cached_fetch, cached_fetch_with_time
+from src.common.cache import cached_fetch, cached_fetch_with_time, get_cached, get_cached_even_if_stale, set_cached
 
 PRICE_HISTORY_PERIOD = "2y"  # enough for 200-day SMA + lookback checks
 PRICE_TTL_HOURS = 6
@@ -260,21 +260,33 @@ def get_price_histories(
     return dict(zip(tickers, results))
 
 
+def _usable_info(info) -> bool:
+    """yfinance answers a blocked or rate-limited request with a stub such as
+    {'trailingPegRatio': None} instead of raising; a real profile names the
+    security."""
+    return isinstance(info, dict) and any(info.get(k) for k in ("symbol", "quoteType", "shortName", "longName"))
+
+
 def get_info(ticker: str, ttl_hours: float = 168) -> Optional[dict]:
     """Company profile / snapshot fundamentals (sector, industry, margins,
-    market cap, etc). Returns None on failure."""
-
-    def fetch():
-        info = _retry(lambda: yf.Ticker(ticker).info)
-        if not info:
-            raise ValueError(f"empty info for {ticker}")
-        return info
-
+    market cap, etc). Returns None on failure. A stub answer is a failure: it
+    is never cached, and a stub already in the cache is fetched again."""
+    ns, key = "value/fundamentals", f"info_{ticker}"
+    cached = get_cached(ns, key, ttl_hours)
+    if _usable_info(cached):
+        return cached
     try:
-        value, _fresh = cached_fetch("value/fundamentals", f"info_{ticker}", ttl_hours, fetch)
-        return value
+        info = _retry(lambda: yf.Ticker(ticker).info)
+        if not _usable_info(info):
+            raise ValueError(f"no usable info for {ticker}")
     except Exception:
-        return None
+        stale = get_cached_even_if_stale(ns, key)
+        return stale if _usable_info(stale) else None
+    try:
+        set_cached(ns, key, info)
+    except Exception:
+        pass
+    return info
 
 
 def get_financial_statements(ticker: str, ttl_hours: float = 168) -> dict:
