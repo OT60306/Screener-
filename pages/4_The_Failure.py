@@ -132,6 +132,9 @@ def _section(title: str, explain: str, key: str):
     table = res["table"]
     st.subheader(f"{title} ({len(table)})")
     st.caption(explain)
+    if scan["benchmark"] == "stale" and not table.empty:
+        st.caption(f"⚠ {benchmark} prices are out of date, so the Mansfield RS values and the 'Mansfield RS below 0 "
+                   "or pointing down' rule in this table may be off — recheck them before acting.")
     if table.empty:
         st.info("No stock passes every rule right now." if scan["benchmark"] != "missing"
                 else "Not evaluated — no benchmark data.")

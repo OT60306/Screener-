@@ -76,3 +76,13 @@ def test_suspect_short_data_is_flagged_not_dropped(monkeypatch):
     t4 = at.dataframe[0].value
     assert dict(zip(t4["Ticker"], t4["Short check"])) == {"AAA": "⚠ suspect", "BBB": "ok"}
     assert any("1 row(s) marked 'suspect'" in str(c.value) for c in at.caption)
+
+
+def test_stale_benchmark_note_on_each_non_empty_table(monkeypatch):
+    rows = [_row("AAA"), _row("TOP", stage=3, slope="flat")]
+    infos = {"AAA": {"shortRatio": 1.5}, "TOP": {"shortRatio": 2.0}}
+    at = _run(monkeypatch, rows, bench="stale", infos=infos)
+    notes = [c for c in at.caption if "prices are out of date, so the Mansfield RS" in str(c.value)]
+    assert len(notes) == 2
+    fresh = _run(monkeypatch, rows, bench=None, infos=infos)
+    assert not any("prices are out of date" in str(c.value) for c in fresh.caption)
