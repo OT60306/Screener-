@@ -119,6 +119,7 @@ def _format(df: pd.DataFrame) -> pd.DataFrame:
             "Short ratio (days)": fmt(row.get("short_ratio"), 2),
             "Short % float": fmt(row.get("short_pct_float"), 1),
             "Short data date": _date(row.get("short_date")),
+            "Short check": "⚠ suspect" if row.get("short_suspect") is True else "ok",
             "Support": _level(row, "support"),
             "Resistance": _level(row, "resistance"),
             "Next earnings": "not listed" if _date(row.get("next_earnings")) == "n/a" else _date(row.get("next_earnings")),
@@ -142,6 +143,11 @@ def _section(title: str, explain: str, key: str):
     if res["no_data"]:
         left.append(f"{len(res['no_data'])} with no short-interest data ({', '.join(res['no_data'][:8])}"
                     + (", ..." if len(res["no_data"]) > 8 else "") + ")")
+    n_suspect = int(table["short_suspect"].fillna(False).astype(bool).sum()) if "short_suspect" in table else 0
+    if n_suspect:
+        st.caption(f"⚠ {n_suspect} row(s) marked 'suspect': short ratio below {fc['suspect_max_short_ratio']:g} days "
+                   f"or short below {fc['suspect_max_short_pct_float']:g}% of float — unusually low for a liquid stock, "
+                   "so the figure may be a Yahoo data error. Check the short interest elsewhere before relying on it.")
     if left:
         st.caption(f"{len(cands[key])} passed the volume, price and trend rules; left out: " + "; ".join(left) + ".")
     return table

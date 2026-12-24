@@ -157,3 +157,17 @@ def test_stage4_needs_rs_rating_below_30_but_stage3_does_not():
 def test_technical_candidates_columnless_frame_keeps_ticker_column():
     out = f.technical_candidates(pd.DataFrame())
     assert "ticker" in out["stage4"].columns and "ticker" in out["stage3"].columns
+
+
+def test_tiny_short_interest_is_kept_but_flagged_suspect():
+    table = _results(_row("LOWR"), _row("LOWP"), _row("OK"), _row("EDGE"), _row("NOPCT"))
+    short = {"LOWR": {"short_ratio": 0.04, "short_pct_float": 3.0},
+             "LOWP": {"short_ratio": 1.5, "short_pct_float": 0.1},
+             "OK": {"short_ratio": 2.0, "short_pct_float": 2.0},
+             "EDGE": {"short_ratio": 0.2, "short_pct_float": 0.5},
+             "NOPCT": {"short_ratio": 1.0, "short_pct_float": None}}
+    out = f.apply_short_filter(table, short, {})
+    flags = dict(zip(out["table"]["ticker"], out["table"]["short_suspect"]))
+    assert flags == {"LOWR": True, "LOWP": True, "OK": False, "EDGE": False, "NOPCT": False}
+    strict = f.apply_short_filter(table, short, {"failure": {"suspect_max_short_ratio": 1.1}})
+    assert dict(zip(strict["table"]["ticker"], strict["table"]["short_suspect"]))["NOPCT"] == True

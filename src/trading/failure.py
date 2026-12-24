@@ -30,6 +30,9 @@ DEFAULTS = {
     "max_short_ratio": 4.0,           # days to cover
     "volume_weeks": 10,               # down-week vs up-week volume window
     "stage4_max_rs_rating": 30.0,     # Stage 4 table only: RS Rating must be below this
+    # Kept but flagged "suspect": Yahoo sometimes reports implausibly tiny short interest
+    "suspect_max_short_ratio": 0.2,       # days to cover below this
+    "suspect_max_short_pct_float": 0.5,   # or short % of float below this
 }
 
 
@@ -121,15 +124,19 @@ def technical_candidates(results: pd.DataFrame, cfg: Optional[dict] = None) -> d
 
 def apply_short_filter(table: pd.DataFrame, short: dict[str, dict], cfg: Optional[dict] = None) -> dict:
     """Joins short data, keeps short_ratio < max; ranks weakest first (RS
-    Rating, then Mansfield RS). Returns {"table", "no_data", "too_high"}."""
+    Rating, then Mansfield RS). Rows with implausibly tiny short interest stay
+    in but get short_suspect=True. Returns {"table", "no_data", "too_high"}."""
     c = _cfg(cfg)
     if table.empty:
-        return {"table": table.assign(short_ratio=pd.Series(dtype=float)), "no_data": [], "too_high": []}
+        return {"table": table.assign(short_ratio=pd.Series(dtype=float), short_suspect=pd.Series(dtype=bool)),
+                "no_data": [], "too_high": []}
     extra = pd.DataFrame([{"ticker": t, **(short.get(t) or parse_short_info(None))} for t in table["ticker"]])
     merged = table.merge(extra, on="ticker", how="left")
     ratio = pd.to_numeric(merged["short_ratio"], errors="coerce")
     no_data = merged.loc[ratio.isna(), "ticker"].tolist()
     too_high = merged.loc[ratio >= c["max_short_ratio"], "ticker"].tolist()
+    pct = pd.to_numeric(merged["short_pct_float"], errors="coerce")
+    merged["short_suspect"] = (ratio < c["suspect_max_short_ratio"]) | (pct < c["suspect_max_short_pct_float"])
     kept = merged[ratio < c["max_short_ratio"]].assign(
         _rs=pd.to_numeric(merged["rs_rating"], errors="coerce"),
         _mrs=pd.to_numeric(merged["mansfield_rs"], errors="coerce"),

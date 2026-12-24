@@ -68,3 +68,11 @@ def test_empty_scan(monkeypatch):
 def test_short_data_outage_is_a_warning_not_an_empty_result(monkeypatch):
     at = _run(monkeypatch, [_row("AAA"), _row("BBB"), _row("CCC")], infos={})
     assert any("could not be loaded for 3 of 3" in w.value for w in at.warning)
+
+
+def test_suspect_short_data_is_flagged_not_dropped(monkeypatch):
+    infos = {"AAA": {"shortRatio": 0.03, "shortPercentOfFloat": 0.0001}, "BBB": {"shortRatio": 2.0, "shortPercentOfFloat": 0.03}}
+    at = _run(monkeypatch, [_row("AAA"), _row("BBB")], infos=infos)
+    t4 = at.dataframe[0].value
+    assert dict(zip(t4["Ticker"], t4["Short check"])) == {"AAA": "⚠ suspect", "BBB": "ok"}
+    assert any("1 row(s) marked 'suspect'" in str(c.value) for c in at.caption)
