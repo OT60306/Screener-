@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pandas as pd
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from src.common import data_fetch, market_index, universe
@@ -30,6 +31,7 @@ def _run(monkeypatch, rows, bench="ok", infos=None):
     monkeypatch.setattr(market_index, "get_sp500_sector_map", lambda: {"AAA": "Energy"})
     monkeypatch.setattr(universe, "load_universe", lambda path: [])
     monkeypatch.setattr(report, "stock_detail", lambda *a, **k: {"error": "detail skipped in test"})
+    st.cache_data.clear()  # the page caches short data by ticker list
     at = AppTest.from_file(PAGE, default_timeout=60).run()
     assert not at.exception, at.exception
     return at
@@ -61,3 +63,8 @@ def test_empty_scan(monkeypatch):
     at = _run(monkeypatch, [{"ticker": "X", "error": "no price data"}])
     assert [i.value for i in at.info].count("No stock passes every rule right now.") == 2
     assert any("No stocks to inspect" in i.value for i in at.info)
+
+
+def test_short_data_outage_is_a_warning_not_an_empty_result(monkeypatch):
+    at = _run(monkeypatch, [_row("AAA"), _row("BBB"), _row("CCC")], infos={})
+    assert any("could not be loaded for 3 of 3" in w.value for w in at.warning)

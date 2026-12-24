@@ -5,7 +5,8 @@ Trading Scanner.
 Two tables, both requiring good volume, a price at or above a floor, price
 below the 30-week WMA, Mansfield RS below 0 or pointing down, and a
 short interest ratio (days to cover) below a ceiling:
-1. Stage 4 — price below a falling WMA30 (the breakdown the owner asked for).
+1. Stage 4 — price below a falling WMA30 (the breakdown the owner asked for),
+   and an RS Rating below a ceiling (30).
 2. Stage 3 — price below a flat WMA30: tops that haven't turned down yet
    (watchlist). A WMA30 that has just turned down already reads as Stage 4,
    so table 1's "WMA30 slope" column shows how many weeks ago it turned.
@@ -28,6 +29,7 @@ DEFAULTS = {
     "min_price": 10.0,
     "max_short_ratio": 4.0,           # days to cover
     "volume_weeks": 10,               # down-week vs up-week volume window
+    "stage4_max_rs_rating": 30.0,     # Stage 4 table only: RS Rating must be below this
 }
 
 
@@ -80,7 +82,7 @@ def parse_short_info(info: Optional[dict], now: Optional[pd.Timestamp] = None) -
     pct = num("shortPercentOfFloat")
     upcoming = [t for t in (ts("earningsTimestampStart"), ts("earningsTimestamp")) if t is not None and t >= now]
     return {
-        "short_ratio": ratio if ratio is not None and ratio >= 0 else None,
+        "short_ratio": ratio if ratio is not None and ratio > 0 else None,  # Yahoo uses 0 for "no data" too
         "short_pct_float": None if pct is None else pct * 100,
         "short_date": ts("dateShortInterest"),
         "next_earnings": min(upcoming) if upcoming else None,
@@ -103,13 +105,16 @@ def technical_candidates(results: pd.DataFrame, cfg: Optional[dict] = None) -> d
     """{"stage4", "stage3"} before the short-interest filter."""
     c = _cfg(cfg)
     if results is None or results.empty:
-        empty = pd.DataFrame(columns=list(results.columns) if results is not None else ["ticker"])
+        cols = list(results.columns) if results is not None else []
+        empty = pd.DataFrame(columns=cols if "ticker" in cols else ["ticker", *cols])
         return {"stage4": empty, "stage3": empty}
     base = _technical_mask(results, c)
     stage = pd.to_numeric(results.get("stage"), errors="coerce")
     slope = results.get("wma30_slope")
+    rs = pd.to_numeric(results["rs_rating"], errors="coerce") if "rs_rating" in results.columns \
+        else pd.Series(np.nan, index=results.index)
     return {
-        "stage4": results[base & (stage == 4) & (slope == "down")],
+        "stage4": results[base & (stage == 4) & (slope == "down") & (rs < c["stage4_max_rs_rating"])],
         "stage3": results[base & (stage == 3) & (slope == "flat")],
     }
 
@@ -133,16 +138,32 @@ def apply_short_filter(table: pd.DataFrame, short: dict[str, dict], cfg: Optiona
             "too_high": too_high}
 
 
-def fetch_short_info(tickers: list[str], get_info, max_workers: int = 8) -> dict[str, dict]:
-    """{ticker: parse_short_info(info)} via `get_info` (cached, returns None on
-    failure). Never raises; a failed ticker gets all-None fields."""
+def fetch_short_info(tickers: list[str], get_info, max_workers: int = 8,
+                     max_failures: int = 10) -> tuple[dict[str, dict], int]:
+    """({ticker: parse_short_info(info)}, failed count) via `get_info` (cached,
+    returns None on failure). Never raises; a failed ticker gets all-None
+    fields. After `max_failures` failures the rest are skipped (counted as
+    failed) instead of each waiting out its own retries."""
+    import threading
+
+    lock, failed = threading.Lock(), [0]
+
     def one(t):
+        with lock:
+            if failed[0] >= max_failures:
+                failed[0] += 1
+                return parse_short_info(None)
         try:
-            return parse_short_info(get_info(t))
+            info = get_info(t)
         except Exception:
-            return parse_short_info(None)
+            info = None
+        if not info:
+            with lock:
+                failed[0] += 1
+        return parse_short_info(info)
 
     if not tickers:
-        return {}
+        return {}, 0
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        return dict(zip(tickers, ex.map(one, tickers)))
+        out = dict(zip(tickers, ex.map(one, tickers)))
+    return out, failed[0]

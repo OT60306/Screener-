@@ -91,10 +91,24 @@ def test_fetch_short_info_never_raises():
         if t == "BAD":
             raise RuntimeError("boom")
         return {"shortRatio": 2.0} if t == "OK" else None
-    out = f.fetch_short_info(["OK", "BAD", "NONE"], get_info)
+    out, failed = f.fetch_short_info(["OK", "BAD", "NONE"], get_info)
     assert out["OK"]["short_ratio"] == 2.0
     assert out["BAD"]["short_ratio"] is None and out["NONE"]["short_ratio"] is None
-    assert f.fetch_short_info([], get_info) == {}
+    assert failed == 2
+    assert f.fetch_short_info([], get_info) == ({}, 0)
+
+
+def test_fetch_short_info_stops_after_repeated_failures():
+    calls = []
+    def get_info(t):
+        calls.append(t)
+        return None
+    out, failed = f.fetch_short_info([f"T{i}" for i in range(50)], get_info, max_workers=1, max_failures=5)
+    assert len(calls) == 5 and failed == 50 and len(out) == 50
+
+
+def test_zero_short_ratio_is_no_data():
+    assert f.parse_short_info({"shortRatio": 0})["short_ratio"] is None
 
 
 def _weekly(closes, vols):
@@ -128,3 +142,18 @@ def test_failure_columns_short_or_missing_history():
     short = _weekly([10.0] * 5, [1.0] * 5)
     out = f.failure_columns(None, short, False)
     assert out["below_40wk_sma"] is None and out["down_up_volume_ratio"] is None
+
+
+def test_stage4_needs_rs_rating_below_30_but_stage3_does_not():
+    res = _results(_row("WEAK", rs=29.9), _row("AT30", rs=30.0), _row("STRONG", rs=55.0), _row("NORS", rs=None),
+                   _row("TOP", stage=3, slope="flat", rs=60.0))
+    c = f.technical_candidates(res, {})
+    assert _tickers(c["stage4"]) == ["WEAK"]
+    assert _tickers(c["stage3"]) == ["TOP"]
+    assert _tickers(f.technical_candidates(res, {"failure": {"stage4_max_rs_rating": 60}})["stage4"]) == [
+        "WEAK", "AT30", "STRONG"]
+
+
+def test_technical_candidates_columnless_frame_keeps_ticker_column():
+    out = f.technical_candidates(pd.DataFrame())
+    assert "ticker" in out["stage4"].columns and "ticker" in out["stage3"].columns

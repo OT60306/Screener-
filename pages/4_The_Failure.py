@@ -47,9 +47,25 @@ elif scan["benchmark"] == "stale":
 
 cands = technical_candidates(results, cfg)
 need = sorted(set(cands["stage4"]["ticker"]) | set(cands["stage3"]["ticker"]))
+
+
+@st.cache_data(ttl=15 * 60, show_spinner=False)
+def _short_info(tickers: tuple[str, ...]) -> tuple[dict, int]:
+    # a rerun (e.g. picking another stock below) reuses this instead of reading ~100 files or retrying failures
+    return fetch_short_info(list(tickers), get_info)
+
+
 with st.spinner(f"Loading short-interest data for {len(need)} candidates (cached for a week after the first load)..."):
-    short = fetch_short_info(need, get_info)
+    short, short_failed = _short_info(tuple(need))
+if need and short_failed > len(need) / 2:
+    st.warning(f"Short-interest data could not be loaded for {short_failed} of {len(need)} candidates (the data "
+               "source may be limiting requests). They are left out, so the tables below are incomplete — "
+               "an empty table does not mean no stock qualifies. Results are kept for about 15 minutes, so try again after that.")
+elif short_failed:
+    st.caption(f"Short-interest data could not be loaded for {short_failed} of {len(need)} candidates; they are left out.")
 sp500_sectors = get_sp500_sector_map()
+if not sp500_sectors:
+    st.warning("The S&P 500 sector list is unavailable right now, so most stocks show as Unclassified.")
 sectors = {**cfg.get("trading", {}).get("weekly", {}).get("sector_leaders", {}).get("other_tickers", {}), **sp500_sectors}
 
 
@@ -98,11 +114,14 @@ def _format(df: pd.DataFrame) -> pd.DataFrame:
             "Below 40-wk SMA": {True: "✓", False: "✗"}.get(row.get("below_40wk_sma"), "–"),
             "Down/Up vol (10 wk)": fmt(row.get("down_up_volume_ratio"), 2),
             "Avg vol 50d": _volume(row.get("avg_volume_50d")),
+            "Avg $ vol 50d": "n/a" if row.get("avg_dollar_volume_50d") is None or row.get("avg_dollar_volume_50d") != row.get("avg_dollar_volume_50d")
+                             else f"${row['avg_dollar_volume_50d'] / 1e6:,.0f}M",
             "Short ratio (days)": fmt(row.get("short_ratio"), 2),
             "Short % float": fmt(row.get("short_pct_float"), 1),
+            "Short data date": _date(row.get("short_date")),
             "Support": _level(row, "support"),
             "Resistance": _level(row, "resistance"),
-            "Next earnings": _date(row.get("next_earnings")),
+            "Next earnings": "not listed" if _date(row.get("next_earnings")) == "n/a" else _date(row.get("next_earnings")),
         })
     return pd.DataFrame(out)
 
@@ -130,8 +149,8 @@ def _section(title: str, explain: str, key: str):
 
 t4 = _section(
     "1. Stage 4 — Declining",
-    "Price below a falling WMA30. 'WMA30 slope' shows how many weeks it has been falling: a small number means it "
-    "has only just turned down.",
+    f"Price below a falling WMA30 and RS Rating below {fc['stage4_max_rs_rating']:g}. 'WMA30 slope' shows how many "
+    "weeks it has been falling: a small number means it has only just turned down.",
     "stage4",
 )
 t3 = _section(
@@ -141,13 +160,17 @@ t3 = _section(
 )
 
 dates = [v for v in (r.get("short_date") for r in short.values()) if v is not None]
+old_dates = [d for d in dates if d < pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=30)]
 st.caption(
     "**Short ratio** = shares sold short ÷ average daily volume (days to cover), from Yahoo Finance; exchanges "
-    "publish it twice a month"
-    + (f" — latest data here dated {max(dates):%Y-%m-%d}" if dates else "")
+    "publish it twice a month and it is kept up to a week here, so check 'Short data date' on each row"
+    + (f" — dates here run {min(dates):%Y-%m-%d} to {max(dates):%Y-%m-%d}" if dates else "")
+    + (f", {len(old_dates)} older than 30 days" if old_dates else "")
     + ". **Down/Up vol** = average volume of down weeks ÷ up weeks over the last "
     f"{fc['volume_weeks']} completed weeks (above 1 = heavier selling). **Resistance** = nearest swing high above "
-    "the price — a common reference for a stop. **Next earnings** = an event risk for a short position."
+    "the price — a common reference for a stop. **Next earnings** = an event risk for a short position; "
+    "'not listed' means Yahoo shows no upcoming date, not that there is none. **Avg vol 50d** includes today's "
+    "bar while the market is open, so a stock near the volume floor can drop in and out during the day."
 )
 
 st.divider()

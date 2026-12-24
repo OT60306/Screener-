@@ -395,6 +395,7 @@ failure:
   min_price: 10.0                # low-priced stocks are hard or costly to borrow
   max_short_ratio: 4.0           # short interest ratio (days to cover) must be below this; no data = left out
   volume_weeks: 10               # completed weeks for the down-week / up-week volume ratio
+  stage4_max_rs_rating: 30       # Stage 4 table only: RS Rating below this (no RS Rating = left out)
 
 stage_cycle:
   # Market Pulse "Market Stage Cycle" panel — Weinstein-style, weekly bars.
