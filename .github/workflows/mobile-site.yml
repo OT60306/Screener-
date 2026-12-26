@@ -1,16 +1,21 @@
 name: Mobile site build
 
 # Builds the static mobile app (python -m mobile.export) on GitHub's runners and
-# keeps it as a downloadable artifact; publishes nothing. No schedule: runs by
-# hand, or when this file changes.
+# publishes it: the finished site replaces the one commit on the `site` branch,
+# which Vercel serves at https://seer-screener.vercel.app (free plan, no login).
+# An incomplete scan fails the build, so the last good site stays online.
 on:
+  schedule:
+    # 22:17 UTC Mon-Fri, after the US close = 05:17 Tue-Sat in Thailand.
+    # GitHub starts scheduled runs late at busy times.
+    - cron: "17 22 * * 1-5"
   workflow_dispatch: {}
   push:
     branches: [main]
     paths: [.github/workflows/mobile-site.yml]
 
 permissions:
-  contents: read
+  contents: write # only to replace the `site` branch
 
 concurrency: mobile-site
 
@@ -41,8 +46,14 @@ jobs:
           echo "::$level title=Mobile site build::$text"
           exit $code
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mobile-site
-          path: mobile/site/
-          retention-days: 7
+      - name: Publish
+        run: |
+          cp mobile/vercel.json mobile/site/vercel.json
+          cd mobile/site
+          git init -q -b site
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site built $(date -u +%FT%TZ)"
+          # one commit, replaced every time: the repo doesn't grow by 16 MB a day
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" site
