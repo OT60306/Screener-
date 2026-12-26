@@ -17,3 +17,8 @@ out_backtest_*.csv
 backtest_*_full.log
 backtest_full_run.log
 build_log.txt
+
+# Built by python -m mobile.export
+mobile/site/
+mobile/site.new/
+mobile/site.old/

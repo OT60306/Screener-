@@ -219,11 +219,15 @@ def stock_detail(
     ticker: str, cfg: Optional[dict] = None, timeframe: str = "day",
     broad_returns: Optional[dict[str, float]] = None,
     limit: Optional[DownloadLimit] = None,
+    fundamentals: bool = True,
 ) -> dict:
     """Full detail for Page 2's per-stock drill-down (and reused by Page 3's
     entry-timing section). `timeframe`: 'day' or 'week' — see scan_universe.
     CANSLIM (fundamentals-driven + a daily up-on-volume check) always reads
-    the original daily price series regardless of the chart's timeframe."""
+    the original daily price series regardless of the chart's timeframe.
+    `fundamentals=False` skips the company info and statement downloads, for a
+    batch over every ticker: `info` is None and the CANSLIM parts that need
+    them read None."""
     cfg = cfg or {}
     trading_cfg = cfg.get("trading", {})
     rs_min = trading_cfg.get("rs_rating_min", 70)
@@ -238,12 +242,14 @@ def stock_detail(
     if df is None or df.empty:
         return {"ticker": ticker, "error": "no price data"}
 
-    # independent network reads (each cached for a week, never raising)
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        info_f = executor.submit(get_info, ticker)
-        stmts_f = executor.submit(get_financial_statements, ticker)
-        quarterly_f = executor.submit(get_quarterly_income_statement, ticker)
-    info, stmts, quarterly_income_stmt = info_f.result(), stmts_f.result(), quarterly_f.result()
+    info, stmts, quarterly_income_stmt = None, {}, []
+    if fundamentals:
+        # independent network reads (each cached for a week, never raising)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            info_f = executor.submit(get_info, ticker)
+            stmts_f = executor.submit(get_financial_statements, ticker)
+            quarterly_f = executor.submit(get_quarterly_income_statement, ticker)
+        info, stmts, quarterly_income_stmt = info_f.result(), stmts_f.result(), quarterly_f.result()
     wr = ind.weighted_return(daily_df)
     rs_value = _rs_ratings_for([ticker], cfg, broad_returns, limit).get(ticker)
 

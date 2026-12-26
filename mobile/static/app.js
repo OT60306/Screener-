@@ -1,0 +1,328 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const view = $("view");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const has = v => v !== null && v !== undefined;
+const num = (v, d = 2) => has(v) ? v.toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d}) : "ไม่มีข้อมูล";
+const signed = (v, d = 1, unit = "%") => has(v) ? `<span class="num ${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "+" : ""}${num(v, d)}${unit}</span>` : "ไม่มีข้อมูล";
+const time = iso => iso ? new Date(iso).toLocaleString("th-TH", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) + " น." : "ไม่ทราบเวลา";
+const day = iso => iso ? new Date(iso.slice(0, 10) + "T12:00:00").toLocaleDateString("th-TH", {day: "numeric", month: "short", year: "2-digit"}) : "ไม่มีข้อมูล";
+
+const STAGE = {1: ["สร้างฐาน", "dim"], 2: ["ขาขึ้น", "up"], 3: ["ชะลอ/ทำยอด", "warnc"], 4: ["ขาลง", "down"]};
+const DIR = {up: "กำลังขึ้น", down: "กำลังลง", flat: "ทรงตัว"};
+const stageBadge = s => STAGE[s] ? `<span class="badge ${STAGE[s][1]}">Stage ${s} ${STAGE[s][0]}</span>` : `<span class="badge dim">Stage: ไม่มีข้อมูล</span>`;
+const CHECKS = {
+  price_above_150_200: "ราคาเหนือเส้น 30 และ 40 สัปดาห์", sma150_above_sma200: "เส้น 30 เหนือเส้น 40 สัปดาห์",
+  sma200_trending_up: "เส้น 40 สัปดาห์เป็นขาขึ้น", sma_stack_50_150_200: "เส้นเรียงตัว 10 > 30 > 40 สัปดาห์",
+  price_above_50: "ราคาเหนือเส้น 10 สัปดาห์", above_52wk_low_min_pct: "สูงกว่าจุดต่ำสุด 52 สัปดาห์มากพอ",
+  within_52wk_high_max_pct: "ใกล้จุดสูงสุด 52 สัปดาห์", rs_rating_min: "RS Rating ผ่านเกณฑ์",
+};
+const PATTERN = {cup_with_handle: "Cup with Handle", double_bottom: "Double Bottom", ascending_base: "Ascending Base", flat_base: "Flat Base", high_tight_flag: "High Tight Flag"};
+
+/* ---------- saved on this device only ---------- */
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: works until closed */ } },
+};
+let stars = store.get("stars", []);
+const starBtn = t => `<button class="star" data-star="${esc(t)}" aria-pressed="${stars.includes(t)}" aria-label="ติดดาว ${esc(t)}">${stars.includes(t) ? "★" : "☆"}</button>`;
+
+/* ---------- loading ---------- */
+let turn = 0; // a newer screen cancels the older one's polling
+let timer;
+// Set in the static site's index.html (python -m mobile.export): every answer is a ready-made file
+const FILES = document.documentElement.hasAttribute("data-static");
+const fileFor = path => "data/" + path.replace("market?index=", "market-").replace("stock/", "stock/s_") + ".json";
+async function api(path, opt) {
+  if (FILES) {
+    const r = await fetch(fileFor(path), {cache: "no-cache"});
+    return r.status === 404 ? {state: "error", error: "not_in_files"} : r.json();
+  }
+  const r = await fetch("api/" + path, opt);
+  return r.json();
+}
+function waiting(text) { view.innerHTML = `<div class="center" role="status"><div class="spin"></div>${text}</div>`; }
+function failed(text) {
+  view.innerHTML = `<div class="center" role="alert"><p>${esc(text)}</p><button class="btn" data-act="retry">ลองใหม่</button></div>`;
+}
+/* Polls until ready. Old data stays on screen while the server updates it. */
+async function load(path, text, draw) {
+  const me = turn;
+  clearTimeout(timer);
+  let d;
+  try { d = await api(path); } catch {
+    if (me === turn) failed(FILES ? "โหลดข้อมูลไม่ได้ — เช็กอินเทอร์เน็ตแล้วลองใหม่" : "ติดต่อเซิร์ฟเวอร์ไม่ได้ — เช็กว่าเปิดโปรแกรมบนคอมและต่อสาย USB อยู่");
+    return;
+  }
+  if (me !== turn) return;
+  if (d.state === "loading") waiting(text);
+  else if (d.state === "error") {
+    failed({not_in_files: "หุ้นตัวนี้ไม่อยู่ในชุดที่สแกน (S&P 500, NASDAQ 100 และรายชื่อของคุณ)", no_price: "ไม่พบข้อมูลราคาของหุ้นตัวนี้ — ตรวจชื่อย่ออีกครั้ง", bad_ticker: "ชื่อย่อหุ้นไม่ถูกต้อง",
+      source_down: "แหล่งราคา (Yahoo) ไม่ตอบตอนนี้ ลองใหม่ในอีกสักครู่"}[d.error] || "โหลดข้อมูลไม่สำเร็จ: " + (d.error || "ไม่ทราบสาเหตุ"));
+    return;
+  } else { draw(d); if (FILES) view.insertAdjacentHTML("afterbegin", runNote(d.generated_at)); }
+  if (d.state !== "ready") timer = setTimeout(() => me === turn && load(path, text, draw), 4000);
+}
+
+/* A weekend plus a holiday is the longest normal gap between two scans */
+const OLD_DAYS = 4;
+function runNote(iso) {
+  const days = Math.floor((Date.now() - new Date(iso)) / 864e5);
+  return days > OLD_DAYS ? `<div class="note" role="status">⚠ ข้อมูลเก่า ${days} วัน (รอบ ${time(iso)}) การสแกนอัตโนมัติอาจมีปัญหา</div>` : `<p class="dim">ข้อมูลรอบ ${time(iso)}</p>`;
+}
+
+/* ---------- shared pieces ---------- */
+function metaNotes(m, state) {
+  let h = "";
+  if (state === "updating") h += `<div class="note" role="status">กำลังอัปเดตข้อมูล… ที่เห็นคือชุดก่อนหน้า</div>`;
+  if (m.degraded === "prices") h += `<div class="note">ราคาขาด ${m.missing.length} จาก ${m.total} ตัว ผลสแกนยังไม่ครบ</div>`;
+  if (m.benchmark === "missing") h += `<div class="note">ไม่มีราคา ${esc(m.benchmark_ticker)} จึงคำนวณ Mansfield RS ไม่ได้ — รายการว่างไม่ได้แปลว่าไม่มีหุ้นผ่าน</div>`;
+  if (m.benchmark === "stale") h += `<div class="note">ราคา ${esc(m.benchmark_ticker)} เก่ากว่าราคาหุ้น ค่า Mansfield RS อาจคลาดเคลื่อน</div>`;
+  if (m.refresh && m.refresh.status !== "updated") h += `<div class="note">อัปเดตราคาล่าสุด${m.refresh.status === "failed" ? "ไม่สำเร็จ" : "ได้บางส่วน"} (${m.refresh.failed} จาก ${m.refresh.total} ตัวใช้ราคาเดิม)</div>`;
+  return h;
+}
+const priceTime = m => FILES ? "" : `<p class="dim">ราคาโหลดเมื่อ ${time(m.prices_from)}${m.prices_to && time(m.prices_to) !== time(m.prices_from) ? " ถึง " + time(m.prices_to) : ""}</p>`;
+function level(r, k, label) {
+  const p = r[k + "_price"];
+  if (!r.levels_evaluated) return `${label} ไม่มีข้อมูล`;
+  return has(p) ? `${label} <b class="num">${num(p)}</b> (${signed(r[k + "_pct"])})` : `${label} ไม่พบ`;
+}
+function card(r, extra = "") {
+  const tags = [stageBadge(r.stage)];
+  if (r.breakout) tags.push(`<span class="badge up">เบรกเอาต์</span>`);
+  if (r.vdu_passed) tags.push(`<span class="badge">VDU วอลุ่มแห้ง</span>`);
+  if (r.patterns && r.patterns !== "-") tags.push(`<span class="badge dim">${esc(r.patterns)}</span>`);
+  return `<div class="card"><div class="line"><a class="grow" href="#/s/${encodeURIComponent(r.ticker)}">
+    <div class="line"><span class="sym">${esc(r.ticker)}</span><span class="grow dim">${esc(r.sector === "Unclassified" ? "" : r.sector)}</span><b class="num">${num(r.last_close)}</b></div>
+    <div class="dim">RS <b class="num">${num(r.rs_rating, 0)}</b> · Minervini <b class="num">${has(r.match_pct) ? num(r.match_pct, 0) + "%" : "ไม่มีข้อมูล"}</b> · Mansfield ${signed(r.mansfield_rs, 1, "")}</div>
+    <div class="dim">${level(r, "support", "รับ")} · ${level(r, "resistance", "ต้าน")}</div>${extra}
+    <div class="tags">${tags.join("")}</div></a>${starBtn(r.ticker)}</div></div>`;
+}
+const chips = (key, items, on) => `<div class="chips">${items.map(([v, t]) => `<button data-chip="${key}" data-v="${v}" aria-pressed="${v === on}">${t}</button>`).join("")}</div>`;
+
+/* ---------- weekly candle chart ---------- */
+const RANGES = {week: [[26, "6 เดือน"], [52, "1 ปี"], [104, "2 ปี"]], day: [[63, "3 เดือน"], [126, "6 เดือน"], [252, "1 ปี"]]};
+let views = {}, mode = store.get("mode", "week"), range = {week: 52, day: 126, ...store.get("range", {})};
+const viewKey = () => views[mode] ? mode : "week"; // the market page has no daily chart
+const visibleBars = () => views[viewKey()].bars.slice(-range[viewKey()]);
+const levelLines = lv => lv ? [...lv.resistance.map((l, i) => ({...l, label: "ต้าน " + (i + 1), color: "#F08D8D"})), ...lv.support.map((l, i) => ({...l, label: "รับ " + (i + 1), color: "#7FD6A0"}))] : [];
+function chart() {
+  const b = visibleBars(), W = 700, H = 420, R = 66, PH = 320, VY = 340, VH = 70;
+  if (b.length < 2) return `<p class="dim">ข้อมูลไม่พอวาดกราฟ</p>`;
+  const v = views[viewKey()], lines = levelLines(v.levels);
+  const vals = b.flatMap(x => [x[2], x[3], x[6]]).filter(has);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  // a level far outside the visible prices would flatten the candles
+  const span = hi - lo || 1, shown = lines.filter(l => l.price > lo - span * .3 && l.price < hi + span * .3);
+  lo = Math.min(lo, ...shown.map(l => l.price)); hi = Math.max(hi, ...shown.map(l => l.price));
+  const pad = (hi - lo) * .05 || 1; lo -= pad; hi += pad;
+  const y = p => 8 + (hi - p) / (hi - lo) * (PH - 8), step = (W - R) / b.length, x = i => (i + .5) * step;
+  const vmax = Math.max(...b.map(x => x[5] || 0)) || 1, w = Math.max(1.5, step * .62);
+  let s = "";
+  for (let i = 0; i < 4; i++) { const p = lo + (hi - lo) * (i + .5) / 4; s += `<path d="M0 ${y(p)}H${W - R}" stroke="#3b3760"/><text x="${W - R + 6}" y="${y(p) + 6}" fill="#b9b1c6" font-size="17">${num(p, p < 1000 ? 1 : 0)}</text>`; }
+  b.forEach((c, i) => {
+    if (!has(c[1]) || !has(c[4])) return;
+    const col = c[4] >= c[1] ? "#7FD6A0" : "#F08D8D", t = y(Math.max(c[1], c[4])), h = Math.max(1, Math.abs(y(c[1]) - y(c[4]))), vh = (c[5] || 0) / vmax * VH;
+    s += `<path d="M${x(i)} ${y(c[2])}V${y(c[3])}" stroke="${col}"/><rect x="${x(i) - w / 2}" y="${t}" width="${w}" height="${h}" fill="${col}"/><rect x="${x(i) - w / 2}" y="${VY + VH - vh}" width="${w}" height="${vh}" fill="${col}" opacity=".45"/>`;
+  });
+  const ma = b.map((c, i) => has(c[6]) ? `${x(i)},${y(c[6])}` : null).filter(Boolean);
+  s += `<polyline points="${ma.join(" ")}" fill="none" stroke="#F2A36B" stroke-width="3"/>`;
+  let lastText = -99; // labels that would overlap are left out; the list below has them all
+  shown.sort((a, b) => y(a.price) - y(b.price)).forEach(l => {
+    s += `<path d="M0 ${y(l.price)}H${W - R}" stroke="${l.color}" stroke-width="${l.main ? 3 : 1.8}" stroke-dasharray="9 6"/>`;
+    if (y(l.price) - lastText < 21) return;
+    lastText = y(l.price);
+    s += `<text x="6" y="${y(l.price) - 6}" fill="${l.color}" font-size="19" font-weight="700" stroke="#1B1931" stroke-width="5" paint-order="stroke">${l.label} · ${num(l.price)}</text>`;
+  });
+  const hidden = lines.filter(l => !shown.includes(l));
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟแท่งเทียน${mode2(viewKey())}">${s}<path id="cross" stroke="#F7F1EC" stroke-dasharray="4 4"/></svg>
+    <p id="readout" class="dim num" aria-live="off">แตะกราฟเพื่อดูราคาแต่ละ${viewKey() === "day" ? "วัน" : "สัปดาห์"}</p>
+    <p class="dim">เส้นส้ม = เส้นเฉลี่ย ${viewKey() === "day" ? v.average_days + " วัน (SMA)" : "30 สัปดาห์ (WMA30)"}${hidden.length ? " · อยู่นอกกราฟ: " + hidden.map(l => `${l.label} ${num(l.price)}`).join(", ") : ""}</p>`;
+}
+const mode2 = k => k === "day" ? "รายวัน" : "รายสัปดาห์";
+function levelList(lv) {
+  if (lv === undefined) return "";
+  if (!lv) return `<h2>แนวรับ–แนวต้าน</h2><p class="dim">ข้อมูลไม่พอ</p>`;
+  const lines = levelLines(lv), res = lines.filter(l => l.label.startsWith("ต้าน")).reverse(), sup = lines.filter(l => l.label.startsWith("รับ"));
+  const row = (l, cls) => `<div class="kv"><span><b class="${cls}">${l.label}</b>${l.main ? ` <span class="badge dim">ใช้ในตารางสแกน</span>` : ""}<br><span class="dim">กลับตัว ${l.turns} ครั้ง · ล่าสุด ${day(l.last_date)}</span></span><span><b class="num">${num(l.price)}</b><br>${signed(l.distance_pct)}</span></div>`;
+  return `<h2>แนวรับ–แนวต้าน ${mode2(viewKey())}</h2><div class="card">${res.map(l => row(l, "down")).join("") || `<div class="kv dim"><span>ไม่พบแนวต้านเหนือราคานี้</span></div>`}
+    <div class="kv now"><span>ราคาล่าสุด</span><b class="num">${num(visibleBars().at(-1)?.[4])}</b></div>
+    ${sup.map(l => row(l, "up")).join("") || `<div class="kv dim"><span>ไม่พบแนวรับใต้ราคานี้</span></div>`}</div>
+    <p class="dim">แนวมาจากจุดที่ราคาเคยกลับตัวใกล้กัน เป็นข้อมูลย้อนหลัง ไม่ได้บอกว่าครั้งหน้าจะรับหรือต้านอยู่</p>`;
+}
+const chartBox = () => `<div id="chartBox">${views.day ? chips("mode", [["week", "รายสัปดาห์"], ["day", "รายวัน"]], viewKey()) : ""}${chips("range", RANGES[viewKey()].map(([v, t]) => [String(v), t]), String(range[viewKey()]))}${chart()}${levelList(views[viewKey()].levels)}</div>`;
+view.addEventListener("pointerdown", readout);
+view.addEventListener("pointermove", readout);
+function readout(e) {
+  const svg = e.target.closest?.("svg.chart");
+  if (!svg) return;
+  const b = visibleBars(), box = svg.getBoundingClientRect(), step = 634 / b.length;
+  const i = Math.max(0, Math.min(b.length - 1, Math.floor((e.clientX - box.left) / box.width * 700 / step))), c = b[i];
+  $("cross").setAttribute("d", `M${(i + .5) * step} 0V410`);
+  $("readout").textContent = `${viewKey() === "day" ? "วันที่" : "สัปดาห์สิ้นสุด"} ${day(c[0])} · เปิด ${num(c[1])} สูง ${num(c[2])} ต่ำ ${num(c[3])} ปิด ${num(c[4])}`;
+}
+
+/* ---------- screens ---------- */
+let scanTab = store.get("scanTab", "match"), sector = "", index = "SPY";
+const SCAN_TEXT = {
+  match: "ผ่านทั้งสองชุด: Stage 2 + Mansfield และ Minervini",
+  stage2: "ขาขึ้น (Stage 2) และ Mansfield RS เป็นบวกหรือกำลังขึ้น",
+  minervini: "",
+  stage4: "ขาลง: ใต้เส้น WMA30 ที่กำลังลง และ RS Rating ต่ำ — ใช้ศึกษาฝั่ง short",
+  stage3: "ใต้เส้น WMA30 ที่เริ่มแบน — เฝ้าดูก่อนเข้าขาลง",
+};
+function drawScan(d) {
+  const isShort = scanTab === "stage4" || scanTab === "stage3";
+  let rows = isShort ? d[scanTab].rows : d[scanTab];
+  const found = scanTab === "minervini" ? d.minervini_count : rows.length;
+  let h = chips("scan", [["match", "🎯 ผ่านครบ"], ["stage2", "ขาขึ้น"], ["minervini", "Minervini"], ["stage4", "ขาลง"], ["stage3", "เฝ้ายอด"]], scanTab) + metaNotes(d.meta, d.state);
+  const text = scanTab === "minervini" ? `RS Rating มากกว่า ${d.meta.rs_min} เรียงตาม % ที่ผ่านเกณฑ์ Minervini` : SCAN_TEXT[scanTab];
+  h += `<div class="line"><div class="grow"><b>พบ ${found} ตัว</b> <span class="dim">จาก ${d.meta.total}</span><div class="dim">${text}</div></div>${isShort || FILES ? "" : `<button class="btn" data-act="refresh" ${d.state === "updating" ? "disabled" : ""}>อัปเดต</button>`}</div>${priceTime(d.meta)}`;
+  if (scanTab === "minervini" && d.fallback) h += `<div class="note">ไม่มีหุ้นผ่านเกณฑ์นี้ รายการด้านล่างคือรายชื่อสำรองที่ผ่อนเกณฑ์แล้ว ไม่ใช่หุ้นที่ผ่าน</div>`;
+  if (scanTab === "match" && !d.sector_list_ok) h += `<div class="note">โหลดรายชื่อกลุ่มหุ้นไม่ได้ หลายตัวจึงไม่มีกลุ่ม</div>`;
+  if (isShort) {
+    if (d.failed) h += `<div class="note">โหลดข้อมูล short ไม่ได้ ${d.failed} จาก ${d.needed} ตัว จึงถูกตัดออก — รายการนี้อาจไม่ครบ</div>`;
+    const left = [d[scanTab].too_high && `short ratio สูงเกินเกณฑ์ ${d[scanTab].too_high} ตัว`, d[scanTab].no_data.length && `ไม่มีข้อมูล short ${d[scanTab].no_data.length} ตัว`].filter(Boolean);
+    if (left.length) h += `<p class="dim">ตัดออก: ${left.join(" · ")}</p>`;
+  }
+  const names = [...new Set(rows.map(r => r.sector))].sort();
+  if (!names.includes(sector)) sector = "";
+  if (names.length > 1) h += chips("sector", [["", "ทุกกลุ่ม"], ...names.map(n => [esc(n), `${esc(n === "Unclassified" ? "ไม่ระบุกลุ่ม" : n)} ${rows.filter(r => r.sector === n).length}`])], esc(sector));
+  if (sector) rows = rows.filter(r => r.sector === sector);
+  const blind = d.meta.benchmark === "missing" && scanTab !== "minervini";
+  h += rows.map(r => card(r, isShort ? `<div class="dim">Short ratio <b class="num">${num(r.short_ratio, 1)}</b> วัน (ข้อมูล ${day(r.short_date)})${r.short_suspect ? ` <span class="warnc">⚠ ค่าต่ำผิดปกติ ควรตรวจซ้ำ</span>` : ""} · งบถัดไป ${r.next_earnings ? day(r.next_earnings) : "ไม่ระบุ"}</div>` : "")).join("")
+    || `<p class="center">${blind ? "ยังประเมินไม่ได้ เพราะไม่มีข้อมูลดัชนีอ้างอิง" : "ตอนนี้ไม่มีหุ้นผ่านเกณฑ์นี้"}</p>`;
+  view.innerHTML = h;
+}
+const SCAN_WAIT = "กำลังสแกนหุ้นราว 500 ตัว<br><span class='dim'>ครั้งแรกของวันอาจใช้เวลาหลายนาที เปิดหน้าอื่นรอได้</span>";
+
+function drawStock(d) {
+  const r = d.row;
+  $("title").textContent = r.ticker;
+  views = d.views;
+  const pass = (k, t) => `<span class="badge ${d.passes[k] === null ? "dim" : d.passes[k] ? "up" : "down"}">${d.passes[k] === null ? "–" : d.passes[k] ? "✓" : "✗"} ${t}</span>`;
+  const kv = (a, b) => `<div class="kv"><span>${a}</span><span class="num">${b}</span></div>`;
+  const yes = v => v === true ? `<span class="up">✓ ใช่</span>` : v === false ? `<span class="down">✗ ไม่ใช่</span>` : "ไม่มีข้อมูล";
+  const v = d.vcp || {}, vdu = d.entry?.volume_dry_up || {}, c = d.canslim || {};
+  const checks = Object.entries(d.checks || {}), ok = checks.filter(x => x[1] === true).length;
+  view.innerHTML = metaNotes(d.meta, d.state) + `
+    <div class="line"><div class="grow"><div class="dim">${[d.name, r.sector !== "Unclassified" && r.sector].filter(Boolean).map(esc).join(" · ")}</div><div class="big num">$${num(r.last_close)}</div></div>${starBtn(r.ticker)}</div>
+    <div class="tags">${stageBadge(r.stage)}${pass("match", "ผ่านครบ")}${pass("stage2", "ขาขึ้น")}${pass("minervini", "Minervini")}</div>
+    ${r.liquidity_passed === false ? `<div class="note" style="margin-top:10px">สภาพคล่องต่ำกว่าเกณฑ์ จึงไม่ติดตารางสแกน</div>` : ""}
+    <h2>กราฟราคา</h2>${chartBox()}
+    <h2>จุดเข้า</h2><div class="card">
+      ${kv("ราคา Pivot", num(d.pivot.pivot_price))}${kv("เบรกเอาต์แล้ว", yes(d.pivot.breakout))}
+      ${kv("วอลุ่มแห้ง (VDU)", `${has(vdu.ratio_pct) ? num(vdu.ratio_pct, 0) + "% ของค่าเฉลี่ย" : "ไม่มีข้อมูล"} ${vdu.is_vdu ? `<span class="up">✓</span>` : ""}`)}
+      ${kv("คลื่น VCP", esc(v.contraction_count_label || "ไม่มีข้อมูล"))}${kv("VCP บีบแคบลงเรื่อย ๆ", yes(v.progressive_tightening))}
+      ${kv("รูปแบบราคา", d.patterns.map(p => PATTERN[p] || esc(p)).join(", ") || "ไม่พบ")}</div>
+    ${d.week_open ? `<p class="dim">สัปดาห์นี้ยังไม่ปิด วอลุ่มและการเบรกเอาต์อาจเปลี่ยนได้</p>` : ""}
+    <h2>ความแข็งแรงเทียบตลาด</h2><div class="card">
+      ${kv("RS Rating", num(r.rs_rating, 0))}${kv("Mansfield RS", `${signed(r.mansfield_rs, 1, "")} ${DIR[r.mansfield_direction] || ""}`)}
+      ${kv("ห่างจาก WMA30", signed(r.vs_wma30_pct))}${kv("ทิศทาง WMA30", DIR[r.wma30_slope] || "ไม่มีข้อมูล")}</div>
+    <h2>เกณฑ์ Minervini — ผ่าน ${ok} จาก ${checks.length}</h2><div class="card">${checks.map(([k, x]) => kv(CHECKS[k] || esc(k), x === true ? `<span class="up">✓</span>` : x === false ? `<span class="down">✗</span>` : "–")).join("")}</div>
+    <h2>CANSLIM</h2><div class="card">
+      ${kv("C กำไรไตรมาสล่าสุดโต", signed(c.C_current_qtr_earnings_growth_pct))}${kv("A กำไรรายปีโต", signed(c.A_annual_earnings_growth_pct))}
+      ${kv("N ใกล้จุดสูงสุดใหม่", yes(c.N_near_new_highs))}${kv("S วอลุ่มสนับสนุน", yes(c.S_volume_confirms))}
+      ${kv("L เป็นผู้นำ", yes(c.L_relative_strength_leader))}${kv("I สถาบันถือ", has(c.I_institutional_pct) ? num(c.I_institutional_pct, 1) + "%" : "ไม่มีข้อมูล")}
+      ${kv("M ตลาดเป็นขาขึ้น", yes(c.M_market_in_uptrend))}</div>
+    ${d.fundamentals ? "" : `<p class="dim">ข้อมูลงบ (C, A, I) มีเฉพาะหุ้นที่ติดตาราง "ผ่านครบ" หรือ "Minervini"</p>`}
+    ${priceTime(d.meta)}<p class="dim">ใช้คัดกรองและศึกษา ไม่ใช่คำแนะนำซื้อขาย</p>`;
+}
+
+const QUAD = {Leading: ["นำตลาด", "up"], Improving: ["เริ่มฟื้น", "warnc"], Weakening: ["เริ่มอ่อน", "warnc"], Lagging: ["ตามหลัง", "down"]};
+const FLOW = {Inflow: ["เงินไหลเข้า", "up"], Outflow: ["เงินไหลออก", "down"]};
+function drawSectors(d) {
+  const order = ["Leading", "Improving", "Weakening", "Lagging"];
+  const group = (q, rows) => rows.length ? `<h2>${q ? QUAD[q][0] : "จัดตำแหน่งไม่ได้"} (${rows.length})</h2>` + rows.map(r => `<div class="card">
+    <div class="line"><span class="grow"><b>${esc(r.sector)}</b> <span class="dim">${esc(r.etf)}</span></span>${FLOW[r.flow] ? `<span class="badge ${FLOW[r.flow][1]}">${FLOW[r.flow][0]}</span>` : ""}</div>
+    <div class="dim">เทียบ ${esc(d.benchmark)}: วันนี้ ${signed(r.day_vs_bench)} · 1 ด. ${signed(r.performance?.["1M"])} · 3 ด. ${signed(r.performance?.["3M"])}</div>
+    <div class="tags">${stageBadge(r.stage)}<span class="badge dim">Mansfield ${has(r.mansfield) ? num(r.mansfield, 1) : "ไม่มีข้อมูล"}</span></div></div>`).join("") : "";
+  const by = q => d.rows.filter(r => (r.quadrant || null) === q).sort((a, b) => (b.mansfield ?? -99) - (a.mansfield ?? -99));
+  view.innerHTML = (d.state === "updating" ? `<div class="note" role="status">กำลังอัปเดตข้อมูล…</div>` : "")
+    + (d.benchmark_ok ? "" : `<div class="note">ไม่มีราคา ${esc(d.benchmark)} จึงเทียบความแข็งแรงไม่ได้</div>`)
+    + (d.rows.some(r => r.benchmark_lags) ? `<div class="note">ราคา ${esc(d.benchmark)} เก่ากว่าบางกลุ่ม ค่าเทียบอาจช้ากว่าหนึ่งวันขึ้นไป</div>` : "")
+    + `<p class="dim">ดูว่าเงินหมุนไปกลุ่มไหน จาก ETF ของแต่ละกลุ่มเทียบ ${esc(d.benchmark)} รายสัปดาห์</p>` + [...order, null].map(q => group(q, by(q))).join("");
+}
+
+function drawMarket(d) {
+  const t = d.trend, b = d.breadth, h = d.health;
+  views = {week: {bars: d.bars}};
+  const box = (a, big, small) => `<div class="card"><div class="dim">${a}</div><div class="big">${big}</div><div class="dim">${small}</div></div>`;
+  view.innerHTML = chips("index", [["SPY", "S&amp;P 500"], ["QQQ", "NASDAQ 100"], ["IWM", "หุ้นเล็ก"], ["DIA", "Dow Jones"]], index)
+    + (d.state === "updating" ? `<div class="note" role="status">กำลังอัปเดตข้อมูล…</div>` : "")
+    + `<div class="line"><span class="sym grow">${esc(d.ticker)} <span class="num">${t ? num(t.price) : ""}</span></span>${stageBadge(d.stage)}</div>${chartBox()}
+    <div class="grid">
+      ${box("ห่างจาก WMA30", t ? signed(t.distance_pct) : "ไม่มีข้อมูล", t ? `เส้น${DIR[t.slope]} ${t.slope_weeks} สัปดาห์` : "")}
+      ${box("เกณฑ์ Minervini", h.error ? "ไม่มีข้อมูล" : num(h.match_pct, 0) + "%", h.error ? "" : h.match_pct >= 70 ? "ขาขึ้นยืนยันแล้ว" : "ยังไม่ยืนยันขาขึ้น")}
+      ${box("เส้น A/D", b && has(b.ad_rising_10w) ? (b.ad_rising_10w ? `<span class="up">ขึ้น</span>` : `<span class="down">ลง</span>`) : "ไม่มีข้อมูล", "เทียบ 10 สัปดาห์ก่อน")}
+      ${box("Momentum Index", b ? signed(b.mi_now, 1, "") : "ไม่มีข้อมูล", b ? `อยู่ฝั่งนี้${b.mi_since_capped ? "อย่างน้อย" : ""} ${b.mi_weeks_on_side} สัปดาห์` : "")}
+    </div>
+    ${d.divergence === "negative" ? `<div class="note" style="margin-top:10px">ดัชนีใกล้จุดสูงสุด แต่หุ้นส่วนใหญ่ไม่ขึ้นตาม — สัญญาณเตือน</div>` : d.divergence === "positive" ? `<div class="note" style="margin-top:10px">ดัชนีใกล้จุดต่ำสุด แต่หุ้นส่วนใหญ่เริ่มทรงตัว</div>` : ""}
+    <p class="dim">ความกว้างตลาดคิดจากหุ้น S&amp;P 500 จำนวน ${d.breadth_n} ตัว${b ? " ถึงวันที่ " + day(b.last_date) : ""}${d.breadth_fresh ? "" : " (ใช้ข้อมูลเก่า เพราะโหลดใหม่ไม่ได้)"}</p>`;
+}
+
+function drawMine(d) {
+  if (!stars.length) { view.innerHTML = `<div class="center"><p>ยังไม่มีหุ้นที่ติดดาว</p><p class="dim">กด ☆ ที่หุ้นตัวไหนก็ได้ รายการจะเก็บในเครื่องนี้เท่านั้น</p><a class="btn" style="display:inline-block;line-height:42px" href="#/scan">ไปหน้าสแกน</a></div>`; return; }
+  const known = new Map([...d.minervini, ...d.stage2, ...d.match].map(r => [r.ticker, r]));
+  const match = new Set(d.match.map(r => r.ticker));
+  view.innerHTML = metaNotes(d.meta, d.state) + priceTime(d.meta) + stars.map(t => known.has(t)
+    ? card(known.get(t), match.has(t) ? `<div class="up">✓ ผ่านครบทั้งสองเกณฑ์</div>` : "")
+    : `<div class="card line"><a class="grow" href="#/s/${encodeURIComponent(t)}"><span class="sym">${esc(t)}</span><div class="dim">ไม่ติดตารางขาขึ้นตอนนี้ — แตะเพื่อดูรายละเอียด</div></a>${starBtn(t)}</div>`).join("");
+}
+
+function drawSearch() {
+  view.innerHTML = `<form id="find" role="search"><input type="search" id="q" maxlength="10" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="เช่น NVDA" aria-label="ชื่อย่อหุ้นสหรัฐ"><p class="dim">พิมพ์ชื่อย่อหุ้นสหรัฐ แล้วกดค้นหา</p><button class="btn">ค้นหา</button></form>`;
+  $("q").focus();
+}
+
+/* ---------- navigation ---------- */
+function route() {
+  turn++; clearTimeout(timer);
+  const [, page = "market", arg] = location.hash.split("/");
+  const titles = {market: "ภาพตลาด", scan: "สแกนหุ้น", sectors: "กลุ่มหุ้น", mine: "ของฉัน", search: "ค้นหาหุ้น"};
+  $("title").textContent = titles[page] || "หุ้น";
+  document.querySelectorAll("nav a").forEach(a => a.hash === "#/" + page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  scrollTo(0, 0);
+  if (page === "search") return drawSearch();
+  waiting("กำลังโหลด…");
+  if (page === "s" && arg) {
+    let t = arg; try { t = decodeURIComponent(arg); } catch { /* the server rejects it */ }
+    $("title").textContent = t;
+    return load("stock/" + encodeURIComponent(t.toUpperCase()), SCAN_WAIT, drawStock);
+  }
+  if (page === "scan") return load(scanTab === "stage4" || scanTab === "stage3" ? "short" : "scan", SCAN_WAIT, drawScan);
+  if (page === "sectors") return load("sectors", "กำลังคำนวณ 11 กลุ่มหุ้น<br><span class='dim'>ครั้งแรกราว 1 นาที</span>", drawSectors);
+  if (page === "mine") return load("scan", SCAN_WAIT, drawMine);
+  return load("market?index=" + index, "กำลังอ่านภาพตลาด<br><span class='dim'>ครั้งแรกราว 1 นาที</span>", drawMarket);
+}
+$("searchBtn").onclick = () => location.hash = "#/search";
+view.addEventListener("submit", e => { e.preventDefault(); const q = $("q").value.trim().toUpperCase(); if (q) location.hash = "#/s/" + encodeURIComponent(q); });
+view.addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.star) {
+    const t = b.dataset.star, on = !stars.includes(t);
+    stars = on ? [...stars, t] : stars.filter(x => x !== t);
+    store.set("stars", stars);
+    b.textContent = on ? "★" : "☆"; b.setAttribute("aria-pressed", on);
+  } else if (b.dataset.chip) {
+    const v = b.dataset.v;
+    if (b.dataset.chip === "range" || b.dataset.chip === "mode") {
+      if (b.dataset.chip === "mode") { mode = v; store.set("mode", v); } else { range[viewKey()] = +v; store.set("range", range); }
+      $("chartBox").outerHTML = chartBox();
+      return;
+    }
+    if (b.dataset.chip === "scan") { scanTab = v; sector = ""; store.set("scanTab", v); }
+    if (b.dataset.chip === "sector") sector = v;
+    if (b.dataset.chip === "index") index = v;
+    route();
+  } else if (b.dataset.act === "retry") route();
+  else if (b.dataset.act === "refresh") {
+    b.disabled = true;
+    try { await api("refresh", {method: "POST", headers: {"X-App": "mobile"}}); } catch { /* route() reports it */ }
+    route();
+  }
+});
+addEventListener("hashchange", route);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+route();

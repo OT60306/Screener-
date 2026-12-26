@@ -1,0 +1,48 @@
+name: Mobile site build
+
+# Builds the static mobile app (python -m mobile.export) on GitHub's runners and
+# keeps it as a downloadable artifact; publishes nothing. No schedule: runs by
+# hand, or when this file changes.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [.github/workflows/mobile-site.yml]
+
+permissions:
+  contents: read
+
+concurrency: mobile-site
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build
+        shell: bash
+        run: |
+          set +e
+          python -m mobile.export > build.log 2>&1
+          code=$?
+          cat build.log
+          # the result as an annotation, so it can be read without opening the log
+          level=$([ $code -eq 0 ] && echo notice || echo error)
+          text=$(grep -v 'ScriptRunContext\|No runtime found' build.log | tail -n 8 | cut -c1-600 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::$level title=Mobile site build::$text"
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-site
+          path: mobile/site/
+          retention-days: 7

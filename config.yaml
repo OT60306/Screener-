@@ -399,6 +399,12 @@ failure:
   suspect_max_short_ratio: 0.2   # kept but flagged "suspect": days to cover below this ...
   suspect_max_short_pct_float: 0.5  # ... or short % of float below this (Yahoo sometimes reports near-zero)
 
+price_levels:
+  # Mobile stock page only (src/trading/price_levels.py): several support/resistance levels
+  per_side: 3                    # nearest levels shown on each side of the price
+  week: {zigzag_pct: 8.0, merge_pct: 3.0}               # keep zigzag_pct = trading.weekly.support_resistance's
+  day: {zigzag_pct: 5.0, merge_pct: 1.5, bars: 252, average_days: 50}  # bars = days of history used
+
 stage_cycle:
   # Market Pulse "Market Stage Cycle" panel — Weinstein-style, weekly bars.
   wma_weeks: 30                  # 30-week weighted MA (linear weights 30..1)

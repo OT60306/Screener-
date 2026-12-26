@@ -1,0 +1,24 @@
+# SEER mobile (localhost)
+
+Phone-size web app in Thai over the same `src/` logic as the Streamlit pages. Read-only.
+
+1. From `stock-scanner/`: `venv\Scripts\python -m mobile.server`
+2. On the computer: http://localhost:8600
+3. On an Android phone (USB debugging on): `adb reverse tcp:8600 tcp:8600`, then open http://localhost:8600 in Chrome.
+   Chrome menu > Add to Home screen installs it. It only works while the computer runs the server and USB is connected.
+
+Tests: `venv\Scripts\python -m pytest tests/test_mobile_api.py tests/test_mobile_export.py tests/test_price_levels.py`
+
+The server listens on this computer only and has no login: don't expose it to the internet as it is.
+
+## Static version (no server, no login, for free hosting)
+
+1. Build: `venv\Scripts\python -m mobile.export` writes `mobile/site/` (~2 min, ~15 MB, 519 stocks).
+   An incomplete scan replaces nothing and exits with code 1.
+2. Look at it: `venv\Scripts\python -m http.server 8601 --bind 127.0.0.1 -d mobile/site`, then http://localhost:8601
+
+Differences: data is as old as the last build (every screen shows its date, with a warning after 4 days), no "update"
+button, only scanned tickers can be opened, company data (CANSLIM C, A, I) only for Match and Minervini stocks. Screens
+already opened work offline. `mobile/site/` is not committed.
+
+Not done yet: scheduled build on GitHub, hosting, Android wrapper (TWA).
