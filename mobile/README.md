@@ -21,4 +21,10 @@ Differences: data is as old as the last build (every screen shows its date, with
 button, only scanned tickers can be opened, company data (CANSLIM C, A, I) only for Match and Minervini stocks. Screens
 already opened work offline. `mobile/site/` is not committed.
 
-Not done yet: scheduled build on GitHub, hosting, Android wrapper (TWA).
+## Public site
+
+https://seer-screener.vercel.app (Vercel free plan, no login). `.github/workflows/mobile-site.yml` scans after every US
+session (22:17 UTC Mon-Fri), and replaces the one commit on the `site` branch; Vercel publishes that branch by itself.
+`vercel.json` in the repo root keeps Vercel from building the other branches.
+
+Not done yet: Android wrapper (TWA).
