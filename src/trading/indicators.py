@@ -121,6 +121,25 @@ def ema(df: pd.DataFrame, span: int) -> Optional[pd.Series]:
     return df["Close"].ewm(span=span, adjust=False).mean()
 
 
+def rsi(close: pd.Series, period: int = 14) -> Optional[pd.Series]:
+    """Wilder's RSI: the first average is a plain mean of `period` changes,
+    then avg = (avg * (period - 1) + change) / period. None without
+    `period` + 1 closes; 50 where the price has not moved at all."""
+    close = close.dropna().astype(float)
+    if len(close) <= period:
+        return None
+    change = close.diff().to_numpy()[1:]
+    gains, losses = np.clip(change, 0, None), np.clip(-change, 0, None)
+    gain, loss = gains[:period].mean(), losses[:period].mean()
+    out = []
+    for i in range(period - 1, len(change)):
+        if i >= period:
+            gain = (gain * (period - 1) + gains[i]) / period
+            loss = (loss * (period - 1) + losses[i]) / period
+        out.append(50.0 if gain + loss == 0 else 100 * gain / (gain + loss))
+    return pd.Series(out, index=close.index[period:])
+
+
 def latest(series: Optional[pd.Series]) -> Optional[float]:
     if series is None or series.dropna().empty:
         return None

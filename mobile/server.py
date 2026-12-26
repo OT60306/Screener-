@@ -33,6 +33,7 @@ from src.market.overview import build_market_pulse
 from src.market.sector_rotation import sector_rotation_rows
 from src.market.stage_cycle import build_sector_cycles, build_stage_cycle, classify_stage
 from src.trading import scan_cache
+from src.trading import indicators as ind
 from src.trading.failure import apply_short_filter, fetch_short_info, technical_candidates
 from src.trading.price_levels import price_levels
 from src.trading.report import scan_universe, stock_detail
@@ -50,6 +51,7 @@ ROW_FIELDS = (
     "wma30_slope_weeks", "mansfield_rs", "mansfield_direction", "support_price", "support_pct", "resistance_price",
     "resistance_pct", "levels_evaluated", "vdu_passed", "vcp_contractions", "patterns", "liquidity_passed",
     "short_ratio", "short_pct_float", "short_date", "short_suspect", "next_earnings", "pct_from_52w_high",
+    "rsi_week", "rsi_day",
 )
 
 
@@ -173,11 +175,14 @@ class Service:
         return {"ticker": ticker, "stage": classify_stage(cycle["trend"]), "trend": clean(cycle["trend"]),
                 "breadth": clean(cycle["breadth"]), "divergence": cycle["divergence"],
                 "breadth_fresh": cycle["breadth_fresh"], "breadth_n": cycle["breadth_n"], "health": clean(health),
-                "bars": bars(cycle["weekly"], (cycle["trend"] or {}).get("wma_series"))}
+                "bars": bars(cycle["weekly"], (cycle["trend"] or {}).get("wma_series"), rsi_period=self._rsi_period())}
 
     # ------------------------------------------------------------ helpers
     def _leaders_cfg(self) -> dict:
         return self.cfg.get("trading", {}).get("weekly", {}).get("sector_leaders", {})
+
+    def _rsi_period(self) -> int:
+        return int(self.cfg.get("rsi", {}).get("period", 14))
 
     def rows(self, df: pd.DataFrame) -> list[dict]:
         sectors = self.scan.value["sectors"]
@@ -194,13 +199,13 @@ class Service:
         main = [(reads["levels"] or {}).get(k) for k in ("support", "resistance")]
         weekly = detail["price_history"]
         out = {"week": {
-            "bars": bars(weekly, (reads["trend"] or {}).get("wma_series")),
+            "bars": bars(weekly, (reads["trend"] or {}).get("wma_series"), rsi_period=self._rsi_period()),
             "levels": clean(price_levels(weekly, week.get("zigzag_pct", 8.0), week.get("merge_pct", 3.0), per_side,
                                          keep=tuple(m["price"] for m in main if m)))}}
         if daily is not None and not daily.empty:
             n, average = int(day.get("bars", 252)), int(day.get("average_days", 50))
             out["day"] = {
-                "bars": bars(daily, daily["Close"].rolling(average).mean(), n), "average_days": average,
+                "bars": bars(daily, daily["Close"].rolling(average).mean(), n, self._rsi_period()), "average_days": average,
                 "levels": clean(price_levels(daily.tail(n), day.get("zigzag_pct", 5.0), day.get("merge_pct", 1.5),
                                              per_side))}
         return out
@@ -212,6 +217,7 @@ class Service:
             "total": len(s["results"]), "missing": s["missing"], "benchmark": s["benchmark"],
             "benchmark_ticker": self.cfg.get("benchmark_ticker", "SPY"), "degraded": s["degraded"],
             "refresh": self.scan.value["refresh"], "rs_min": RS_MIN,
+            "rsi": {"period": 14, "high": 70, "low": 30, **self.cfg.get("rsi", {})},
         })
 
 
@@ -259,14 +265,16 @@ class Service:
         }
 
 
-def bars(df: Optional[pd.DataFrame], line: Optional[pd.Series], limit: int = 104) -> list[list]:
-    """[date, open, high, low, close, volume, average line] per bar, oldest first."""
+def bars(df: Optional[pd.DataFrame], line: Optional[pd.Series], limit: int = 104, rsi_period: int = 14) -> list[list]:
+    """[date, open, high, low, close, volume, average line, RSI] per bar, oldest first."""
     if df is None or df.empty:
         return []
     line = pd.Series(dtype=float) if line is None else line
+    strength = ind.rsi(df["Close"], rsi_period)
+    strength = pd.Series(dtype=float) if strength is None else strength.round(2)
     df = df.tail(limit)
     return [clean([d.strftime("%Y-%m-%d"), *(round(float(r[c]), 4) for c in ("Open", "High", "Low", "Close")), float(r["Volume"]),
-                   None if line.get(d) is None else round(float(line.get(d)), 4)]) for d, r in df.iterrows()]
+                   None if line.get(d) is None else round(float(line.get(d)), 4), strength.get(d)]) for d, r in df.iterrows()]
 
 
 def create_app(service: Optional[Service] = None, hosts: tuple[str, ...] = ("localhost", "127.0.0.1")) -> Starlette:

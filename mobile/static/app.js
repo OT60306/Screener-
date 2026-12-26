@@ -73,6 +73,7 @@ function runNote(iso) {
 
 /* ---------- shared pieces ---------- */
 function metaNotes(m, state) {
+  rsiCfg = m.rsi || rsiCfg;
   let h = "";
   if (state === "updating") h += `<div class="note" role="status">กำลังอัปเดตข้อมูล… ที่เห็นคือชุดก่อนหน้า</div>`;
   if (m.degraded === "prices") h += `<div class="note">ราคาขาด ${m.missing.length} จาก ${m.total} ตัว ผลสแกนยังไม่ครบ</div>`;
@@ -95,10 +96,16 @@ function card(r, extra = "") {
   return `<div class="card"><div class="line"><a class="grow" href="#/s/${encodeURIComponent(r.ticker)}">
     <div class="line"><span class="sym">${esc(r.ticker)}</span><span class="grow dim">${esc(r.sector === "Unclassified" ? "" : r.sector)}</span><b class="num">${num(r.last_close)}</b></div>
     <div class="dim">RS <b class="num">${num(r.rs_rating, 0)}</b> · Minervini <b class="num">${has(r.match_pct) ? num(r.match_pct, 0) + "%" : "ไม่มีข้อมูล"}</b> · Mansfield ${signed(r.mansfield_rs, 1, "")}</div>
+    <div class="dim">RSI วัน ${rsiNum(r.rsi_day)} · สัปดาห์ ${rsiNum(r.rsi_week)}</div>
     <div class="dim">${level(r, "support", "รับ")} · ${level(r, "resistance", "ต้าน")}</div>${extra}
     <div class="tags">${tags.join("")}</div></a>${starBtn(r.ticker)}</div></div>`;
 }
 const chips = (key, items, on) => `<div class="chips">${items.map(([v, t]) => `<button data-chip="${key}" data-v="${v}" aria-pressed="${v === on}">${t}</button>`).join("")}</div>`;
+
+/* RSI: colored outside the high/low lines, never a filter */
+let rsiCfg = {period: 14, high: 70, low: 30};
+const rsiNum = v => has(v) ? `<b class="num ${v >= rsiCfg.high ? "warnc" : v <= rsiCfg.low ? "down" : ""}">${num(v, 0)}</b>` : "ไม่มีข้อมูล";
+const rsiWord = v => !has(v) ? "" : v >= rsiCfg.high ? "ซื้อมาก" : v <= rsiCfg.low ? "ขายมาก" : "ปกติ";
 
 /* ---------- weekly candle chart ---------- */
 const RANGES = {week: [[26, "6 เดือน"], [52, "1 ปี"], [104, "2 ปี"]], day: [[63, "3 เดือน"], [126, "6 เดือน"], [252, "1 ปี"]]};
@@ -107,7 +114,7 @@ const viewKey = () => views[mode] ? mode : "week"; // the market page has no dai
 const visibleBars = () => views[viewKey()].bars.slice(-range[viewKey()]);
 const levelLines = lv => lv ? [...lv.resistance.map((l, i) => ({...l, label: "ต้าน " + (i + 1), color: "#F08D8D"})), ...lv.support.map((l, i) => ({...l, label: "รับ " + (i + 1), color: "#7FD6A0"}))] : [];
 function chart() {
-  const b = visibleBars(), W = 700, H = 420, R = 66, PH = 320, VY = 340, VH = 70;
+  const b = visibleBars(), W = 700, H = 540, R = 66, PH = 320, VY = 340, VH = 70;
   if (b.length < 2) return `<p class="dim">ข้อมูลไม่พอวาดกราฟ</p>`;
   const v = views[viewKey()], lines = levelLines(v.levels);
   const vals = b.flatMap(x => [x[2], x[3], x[6]]).filter(has);
@@ -134,6 +141,9 @@ function chart() {
     lastText = y(l.price);
     s += `<text x="6" y="${y(l.price) - 6}" fill="${l.color}" font-size="19" font-weight="700" stroke="#1B1931" stroke-width="5" paint-order="stroke">${l.label} · ${num(l.price)}</text>`;
   });
+  const ry = r => 440 + (100 - r) * .95, rsi = b.map((c, i) => has(c[7]) ? `${x(i)},${ry(c[7])}` : null).filter(Boolean);
+  for (const r of [rsiCfg.high, rsiCfg.low]) s += `<path d="M0 ${ry(r)}H${W - R}" stroke="#6b648c" stroke-dasharray="5 5"/><text x="${W - R + 6}" y="${ry(r) + 6}" fill="#b9b1c6" font-size="17">${r}</text>`;
+  s += `<polyline points="${rsi.join(" ")}" fill="none" stroke="#B9A5F5" stroke-width="2.5"/><text x="6" y="436" fill="#B9A5F5" font-size="19" font-weight="700">RSI ${rsiCfg.period}${has(b.at(-1)[7]) ? " · " + num(b.at(-1)[7], 0) : " · ไม่มีข้อมูล"}</text>`;
   const hidden = lines.filter(l => !shown.includes(l));
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟแท่งเทียน${mode2(viewKey())}">${s}<path id="cross" stroke="#F7F1EC" stroke-dasharray="4 4"/></svg>
     <p id="readout" class="dim num" aria-live="off">แตะกราฟเพื่อดูราคาแต่ละ${viewKey() === "day" ? "วัน" : "สัปดาห์"}</p>
@@ -158,8 +168,8 @@ function readout(e) {
   if (!svg) return;
   const b = visibleBars(), box = svg.getBoundingClientRect(), step = 634 / b.length;
   const i = Math.max(0, Math.min(b.length - 1, Math.floor((e.clientX - box.left) / box.width * 700 / step))), c = b[i];
-  $("cross").setAttribute("d", `M${(i + .5) * step} 0V410`);
-  $("readout").textContent = `${viewKey() === "day" ? "วันที่" : "สัปดาห์สิ้นสุด"} ${day(c[0])} · เปิด ${num(c[1])} สูง ${num(c[2])} ต่ำ ${num(c[3])} ปิด ${num(c[4])}`;
+  $("cross").setAttribute("d", `M${(i + .5) * step} 0V535`);
+  $("readout").textContent = `${viewKey() === "day" ? "วันที่" : "สัปดาห์สิ้นสุด"} ${day(c[0])} · เปิด ${num(c[1])} สูง ${num(c[2])} ต่ำ ${num(c[3])} ปิด ${num(c[4])} · RSI ${has(c[7]) ? num(c[7], 0) : "ไม่มีข้อมูล"}`;
 }
 
 /* ---------- screens ---------- */
@@ -210,6 +220,8 @@ function drawStock(d) {
     <div class="tags">${stageBadge(r.stage)}${pass("match", "ผ่านครบ")}${pass("stage2", "ขาขึ้น")}${pass("minervini", "Minervini")}</div>
     ${r.liquidity_passed === false ? `<div class="note" style="margin-top:10px">สภาพคล่องต่ำกว่าเกณฑ์ จึงไม่ติดตารางสแกน</div>` : ""}
     <h2>กราฟราคา</h2>${chartBox()}
+    <h2>RSI (${rsiCfg.period})</h2><div class="card">${kv("รายวัน", `${rsiNum(r.rsi_day)} ${rsiWord(r.rsi_day)}`)}${kv("รายสัปดาห์", `${rsiNum(r.rsi_week)} ${rsiWord(r.rsi_week)}`)}</div>
+    <p class="dim">เกิน ${rsiCfg.high} = ซื้อมาก, ต่ำกว่า ${rsiCfg.low} = ขายมาก หุ้นขาขึ้นแรงอยู่เหนือ ${rsiCfg.high} ได้นาน จึงไม่ใช่สัญญาณขายในตัวเอง และไม่ได้ใช้คัดหุ้น</p>
     <h2>จุดเข้า</h2><div class="card">
       ${kv("ราคา Pivot", num(d.pivot.pivot_price))}${kv("เบรกเอาต์แล้ว", yes(d.pivot.breakout))}
       ${kv("วอลุ่มแห้ง (VDU)", `${has(vdu.ratio_pct) ? num(vdu.ratio_pct, 0) + "% ของค่าเฉลี่ย" : "ไม่มีข้อมูล"} ${vdu.is_vdu ? `<span class="up">✓</span>` : ""}`)}

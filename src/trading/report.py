@@ -162,6 +162,7 @@ def scan_universe(
     benchmark_df, _ = _bars(get_price_history(cfg.get("benchmark_ticker", "SPY"), limit=limit), timeframe)
 
     index_trend = evaluate_market_health(cfg.get("benchmark_ticker", "SPY"), trend_cfg, timeframe, limit)
+    rsi_period = int(cfg.get("rsi", {}).get("period", 14))
 
     rows = []
     for t in tickers:
@@ -202,7 +203,9 @@ def scan_universe(
                 "vcp_rs_line_new_high": vcp["rs_line_new_high"],
                 "vcp_market_leader": vcp["market_leader"],
                 "patterns": patterns_label,
-                **({"vdu_week": _vdu_week(df, last_bar_open), **scan_columns(weekly_reads(df, benchmark_df, cfg)),
+                **({"vdu_week": _vdu_week(df, last_bar_open),
+                    "rsi_week": ind.latest(ind.rsi(df["Close"], rsi_period)),
+                    "rsi_day": ind.latest(ind.rsi(price_data[t]["Close"], rsi_period)), **scan_columns(weekly_reads(df, benchmark_df, cfg)),
                     **failure_columns(price_data.get(t), df, last_bar_open,
                                       int(cfg.get("failure", {}).get("volume_weeks", 10)))}
                    if timeframe == "week" else {}),

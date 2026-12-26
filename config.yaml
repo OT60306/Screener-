@@ -399,6 +399,8 @@ failure:
   suspect_max_short_ratio: 0.2   # kept but flagged "suspect": days to cover below this ...
   suspect_max_short_pct_float: 0.5  # ... or short % of float below this (Yahoo sometimes reports near-zero)
 
+rsi: {period: 14, high: 70, low: 30}   # mobile app only, information: high/low just color the value
+
 price_levels:
   # Mobile stock page only (src/trading/price_levels.py): several support/resistance levels
   per_side: 3                    # nearest levels shown on each side of the price

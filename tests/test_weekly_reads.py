@@ -184,7 +184,7 @@ def test_day_scan_schema_has_no_weekly_read_columns(monkeypatch):
     week = report.scan_universe(["AAA"], CFG, "week")
     added = set(week.columns) - set(day.columns)
     from src.trading.failure import failure_columns
-    assert added == ({"vdu_week"} | set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
+    assert added == ({"vdu_week", "rsi_week", "rsi_day"} | set(wr.scan_columns({"trend": None, "stage": None, "mansfield": None, "levels": None}))
                      | set(failure_columns(None, None, False)))
 
 

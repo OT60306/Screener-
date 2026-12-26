@@ -37,7 +37,7 @@ jobs:
           cat build.log
           # the result as an annotation, so it can be read without opening the log
           level=$([ $code -eq 0 ] && echo notice || echo error)
-          text=$(grep -v 'ScriptRunContext\|No runtime found' build.log | tail -n 8 | cut -c1-600 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          text=$(grep -v 'ScriptRunContext\|No runtime found\|RuntimeWarning\|return float' build.log | tail -n 8 | cut -c1-600 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           echo "::$level title=Mobile site build::$text"
           exit $code
 

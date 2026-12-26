@@ -98,8 +98,10 @@ def test_stock_detail_and_a_ticker_outside_the_pool(app):
     for ticker in ("T01", "zzz"):
         status, body = call(app, f"/api/stock/{ticker}")
         assert status == 200 and body["row"]["ticker"] == ticker.upper()
-        assert len(body["checks"]) == 8 and all(len(v["bars"][-1]) == 7 for v in body["views"].values())
+        assert len(body["checks"]) == 8 and all(len(v["bars"][-1]) == 8 for v in body["views"].values())
         assert set(body["views"]) == {"week", "day"}
+        for key in ("week", "day"):  # the card and the chart show the same RSI
+            assert body["row"][f"rsi_{key}"] == pytest.approx(body["views"][key]["bars"][-1][7], abs=0.01)
         shown = body["views"]["week"]["levels"]
         for side in ("support", "resistance"):  # the scan card and the stock page show the same number
             main = [lv["price"] for lv in shown[side] if lv["main"]]

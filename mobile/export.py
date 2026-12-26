@@ -63,7 +63,9 @@ def write_site(svc: Service, folder: Path, generated_at: str) -> dict:
 
     results, tables = svc.scan.value["scan"]["results"], svc.scan.value["tables"]
     wanted = set(tables["match"]["ticker"]) | set(tables["minervini"]["ticker"])
-    counts = {"stocks": 0, "with_company_data": 0, "company_data_failed": 0}
+    short, meta = svc.short.value, {k: len(tables[k]) for k in ("stage2", "minervini", "match")}
+    counts = {**meta, "stage4": len(svc.short_payload()["stage4"]["rows"]), "short_asked": short["needed"],
+              "short_failed": short["failed"], "stocks": 0, "with_company_data": 0, "company_data_failed": 0}
     failures = 0
     # the wanted ones first, so a blocked source is noticed before the long part
     for ticker in sorted(results["ticker"], key=lambda t: (t not in wanted, t)):
