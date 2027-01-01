@@ -27,4 +27,22 @@ https://seer-screener.vercel.app (Vercel free plan, no login). `.github/workflow
 session (22:17 UTC Mon-Fri), and replaces the one commit on the `site` branch; Vercel publishes that branch by itself.
 `vercel.json` in the repo root keeps Vercel from building the other branches.
 
+## Own support level
+
+Stock page > รับของฉัน. Kept in the browser of that phone (clearing Chrome's site data deletes it), shown on the chart and
+cards and used by the notifications instead of the scan's support. The scan and its filters never see it.
+
+## Notifications
+
+Web Push, no paid service and no login. After the site is online the workflow sends an empty message; the phone
+(`static/sw.js` + `static/alerts.js`) reads the new scan and compares it with the last one it saw, so the starred list
+never leaves the phone. Without the two secrets nothing is sent and the workflow still passes.
+
+Set up once:
+1. `node mobile/push.mjs keygen FILE` (FILE outside this repo) prints the public key: put it in `PUSH_KEY` in `static/app.js`.
+2. GitHub > Settings > Secrets and variables > Actions: `PUSH_PRIVATE_KEY` = the content of FILE.
+3. On each phone: ของฉัน > เปิดแจ้งเตือน > คัดลอกรหัสเครื่องนี้, and add it as a line of the secret `PUSH_SUBSCRIPTIONS`.
+
+If the workflow reports an expired code, repeat step 3 on that phone. Tests: `node --test tests/push.test.mjs`
+
 Not done yet: Android wrapper (TWA).

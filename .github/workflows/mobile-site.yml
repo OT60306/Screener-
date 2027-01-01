@@ -57,3 +57,10 @@ jobs:
           git commit -q -m "Site built $(date -u +%FT%TZ)"
           # one commit, replaced every time: the repo doesn't grow by 16 MB a day
           git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" site
+
+      # Runs after the site is published, so a failure here never holds back the data
+      - name: Notify phones
+        env:
+          PUSH_PRIVATE_KEY: ${{ secrets.PUSH_PRIVATE_KEY }}
+          PUSH_SUBSCRIPTIONS: ${{ secrets.PUSH_SUBSCRIPTIONS }}
+        run: node mobile/push.mjs send https://seer-screener.vercel.app "$(cat mobile/site/built-by-mobile-export)"
