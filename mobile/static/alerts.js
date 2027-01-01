@@ -10,11 +10,11 @@ var seerAlerts = (() => {
   const write = async (k, v) => (await caches.open(STATE)).put(at(k), new Response(JSON.stringify(v)));
 
   /* The state to remember from one scan: {at, match, spy, stars: {T: {...}}}.
-     `mine` = support levels the owner set himself; one replaces the scan's support. */
-  function snapshot(scan, spyStage, rows, mine = {}) {
+     `own` = {T: [prices]} levels edited by the owner; they replace the scan's two. */
+  function snapshot(scan, spyStage, rows, own = {}) {
     const match = scan.match.map(r => r.ticker), stars = {};
     for (const r of rows) stars[r.ticker] = {stage: r.stage ?? null, close: r.last_close ?? null, support: r.support_price ?? null,
-      resistance: r.resistance_price ?? null, mine: mine[r.ticker] ?? null, match: match.includes(r.ticker)};
+      resistance: r.resistance_price ?? null, own: own[r.ticker] ?? null, match: match.includes(r.ticker)};
     return {at: scan.generated_at, match, spy: spyStage ?? null, stars};
   }
 
@@ -22,10 +22,15 @@ var seerAlerts = (() => {
     const out = [];
     if (a.stage && b.stage && a.stage !== b.stage) out.push(`เปลี่ยนเป็น Stage ${b.stage} ${STAGE[b.stage]}`);
     if (a.close && b.close) {
-      const move = b.close / a.close, support = b.mine || a.support;
+      const move = b.close / a.close;
       // old levels mean nothing after a split
-      if (move < .67 || move > 1.5) out.push(`ราคาเปลี่ยนมากผิดปกติ ${num(a.close)} → ${num(b.close)} (อาจแตกหุ้น${b.mine ? " ควรตั้งแนวรับใหม่" : ""})`);
-      else if (support && a.close >= support && b.close < support) out.push(`หลุดแนวรับ${b.mine ? "ที่คุณตั้ง" : ""} ${num(support)}`);
+      if (move < .67 || move > 1.5) out.push(`ราคาเปลี่ยนมากผิดปกติ ${num(a.close)} → ${num(b.close)} (อาจแตกหุ้น${b.own?.length ? " ควรตั้งแนวใหม่" : ""})`);
+      else if (b.own) {
+        const list = l => l.sort((x, y) => x - y).map(num).join(" และ ");
+        const lost = b.own.filter(p => p <= a.close && p > b.close), passed = b.own.filter(p => p > a.close && p <= b.close);
+        if (lost.length) out.push(`หลุดแนวรับที่คุณตั้ง ${list(lost)}`);
+        if (passed.length) out.push(`ผ่านแนวต้านที่คุณตั้ง ${list(passed)}`);
+      } else if (a.support && a.close >= a.support && b.close < a.support) out.push(`หลุดแนวรับ ${num(a.support)}`);
       else if (a.resistance && a.close <= a.resistance && b.close > a.resistance) out.push(`ผ่านแนวต้าน ${num(a.resistance)}`);
     }
     if (a.match !== b.match) out.push(b.match ? "เข้าตารางผ่านครบ" : "หลุดจากตารางผ่านครบ");
@@ -57,7 +62,7 @@ var seerAlerts = (() => {
     };
     const stars = await read("stars") || [];
     const [scan, spy, ...stocks] = await Promise.all([get("scan"), get("market-SPY"), ...stars.map(t => get("stock/s_" + encodeURIComponent(t)))]);
-    return snapshot(scan, spy && spy.stage, stocks.filter(Boolean).map(s => s.row), await read("support") || {});
+    return snapshot(scan, spy && spy.stage, stocks.filter(Boolean).map(s => s.row), await read("levels") || {});
   }
   const show = (registration, n) => registration.showNotification(n.title, {body: n.body, tag: "seer-scan", renotify: !n.quiet, silent: n.quiet, lang: "th", data: {page: n.page}});
   return {snapshot, compose, current, read, write, show};

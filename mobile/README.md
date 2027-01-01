@@ -27,10 +27,11 @@ https://seer-screener.vercel.app (Vercel free plan, no login). `.github/workflow
 session (22:17 UTC Mon-Fri), and replaces the one commit on the `site` branch; Vercel publishes that branch by itself.
 `vercel.json` in the repo root keeps Vercel from building the other branches.
 
-## Own support level
+## Own support/resistance levels
 
-Stock page > รับของฉัน. Kept in the browser of that phone (clearing Chrome's site data deletes it), shown on the chart and
-cards and used by the notifications instead of the scan's support. The scan and its filters never see it.
+Stock page > แก้ไขแนว: change, add or remove any level, or drag its line on the chart. The list (`myLevels`) replaces the scan's levels for that stock on
+the chart, the cards and in notifications, until "ใช้ค่าระบบ". Kept in that phone's browser only (clearing Chrome's site
+data deletes it). The scan and its filters never see it.
 
 ## Notifications
 

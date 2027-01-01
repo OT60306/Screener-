@@ -27,10 +27,17 @@ const store = {
 let stars = store.get("stars", []);
 const starBtn = t => `<button class="star" data-star="${esc(t)}" aria-pressed="${stars.includes(t)}" aria-label="ติดดาว ${esc(t)}">${stars.includes(t) ? "★" : "☆"}</button>`;
 
-/* A support level the owner set himself, per ticker: shown and watched instead of the scan's. Filters never use it. */
-let mySupport = store.get("mySupport", {});
-const mine = t => Object.hasOwn(mySupport, t) ? mySupport[t] : null;
-const gap = (price, close) => has(close) ? signed((price / close - 1) * 100) : "";
+/* Support/resistance levels edited by the owner, per ticker: a plain list of prices that replaces the scan's levels.
+   At or under the latest price = support, above it = resistance, so a level that is crossed changes sides by itself.
+   Filters never use them. */
+let myLevels = store.get("myLevels", {});
+const own = t => Object.hasOwn(myLevels, t) ? myLevels[t] : null;
+function sides(list, close) {
+  const all = list.map((price, i) => ({price, i, distance_pct: has(close) ? (price / close - 1) * 100 : null, own: true})).filter(l => l.price > 0);
+  return {support: all.filter(l => !has(close) || l.price <= close).sort((a, b) => b.price - a.price),
+    resistance: all.filter(l => has(close) && l.price > close).sort((a, b) => a.price - b.price)};
+}
+const ownSides = (t, close) => sides(own(t), close);
 
 /* ---------- loading ---------- */
 let turn = 0; // a newer screen cancels the older one's polling
@@ -93,7 +100,11 @@ function level(r, k, label) {
   if (!r.levels_evaluated) return `${label} ไม่มีข้อมูล`;
   return has(p) ? `${label} <b class="num">${num(p)}</b> (${signed(r[k + "_pct"])})` : `${label} ไม่พบ`;
 }
-const supportText = r => mine(r.ticker) ? `รับของฉัน <b class="num warnc">${num(mine(r.ticker))}</b> (${gap(mine(r.ticker), r.last_close)})` : level(r, "support", "รับ");
+function levelText(r) {
+  if (!own(r.ticker)) return `${level(r, "support", "รับ")} · ${level(r, "resistance", "ต้าน")}`;
+  const s = ownSides(r.ticker, r.last_close), one = (l, label) => l ? `${label} <b class="num">${num(l.price)}</b> (${signed(l.distance_pct)})` : `${label} –`;
+  return `${one(s.support[0], "รับ")} · ${one(s.resistance[0], "ต้าน")} <span class="warnc">ตั้งเอง</span>`;
+}
 function card(r, extra = "") {
   const tags = [stageBadge(r.stage)];
   if (r.breakout) tags.push(`<span class="badge up">เบรกเอาต์</span>`);
@@ -103,7 +114,7 @@ function card(r, extra = "") {
     <div class="line"><span class="sym">${esc(r.ticker)}</span><span class="grow dim">${esc(r.sector === "Unclassified" ? "" : r.sector)}</span><b class="num">${num(r.last_close)}</b></div>
     <div class="dim">RS <b class="num">${num(r.rs_rating, 0)}</b> · Minervini <b class="num">${has(r.match_pct) ? num(r.match_pct, 0) + "%" : "ไม่มีข้อมูล"}</b> · Mansfield ${signed(r.mansfield_rs, 1, "")}</div>
     <div class="dim">RSI วัน ${rsiNum(r.rsi_day)} · สัปดาห์ ${rsiNum(r.rsi_week)}</div>
-    <div class="dim">${supportText(r)} · ${level(r, "resistance", "ต้าน")}</div>${extra}
+    <div class="dim">${levelText(r)}</div>${extra}
     <div class="tags">${tags.join("")}</div></a>${starBtn(r.ticker)}</div></div>`;
 }
 const chips = (key, items, on) => `<div class="chips">${items.map(([v, t]) => `<button data-chip="${key}" data-v="${v}" aria-pressed="${v === on}">${t}</button>`).join("")}</div>`;
@@ -119,18 +130,21 @@ let views = {}, mode = store.get("mode", "week"), range = {week: 52, day: 126, .
 const viewKey = () => views[mode] ? mode : "week"; // the market page has no daily chart
 const visibleBars = () => views[viewKey()].bars.slice(-range[viewKey()]);
 let stockPage = null; // {ticker, close} of the open stock page
+let scale = null; // the drawn chart's price range, to turn a dragged line back into a price
+const shownLevels = () => editing ? sides(editing.map(priceOf), stockPage.close) : stockPage && own(stockPage.ticker) ? ownSides(stockPage.ticker, stockPage.close) : views[viewKey()].levels;
 const levelLines = lv => lv ? [...lv.resistance.map((l, i) => ({...l, label: "ต้าน " + (i + 1), color: "#F08D8D"})), ...lv.support.map((l, i) => ({...l, label: "รับ " + (i + 1), color: "#7FD6A0"}))] : [];
 function chart() {
-  const b = visibleBars(), W = 700, H = 540, R = 66, PH = 320, VY = 340, VH = 70;
+  const b = visibleBars(), W = 700, H = 540, R = 66, PH = editing ? 530 : 320, // while editing the prices get the whole height: finer dragging
+     VY = 340, VH = 70;
   if (b.length < 2) return `<p class="dim">ข้อมูลไม่พอวาดกราฟ</p>`;
-  const v = views[viewKey()], lines = levelLines(v.levels);
-  if (stockPage && mine(stockPage.ticker)) lines.push({price: mine(stockPage.ticker), label: "รับของฉัน", color: "#F2CF6B", main: true, own: true});
+  const v = views[viewKey()], lines = levelLines(shownLevels());
   const vals = b.flatMap(x => [x[2], x[3], x[6]]).filter(has);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   // a level far outside the visible prices would flatten the candles
   const span = hi - lo || 1, shown = lines.filter(l => l.price > lo - span * .3 && l.price < hi + span * .3);
   lo = Math.min(lo, ...shown.map(l => l.price)); hi = Math.max(hi, ...shown.map(l => l.price));
-  const pad = (hi - lo) * .05 || 1; lo -= pad; hi += pad;
+  const pad = (hi - lo) * (editing ? .15 : .05) || 1; lo -= pad; hi += pad; // room to drag into
+  scale = {lo, hi, top: 8, height: PH - 8, H};
   const y = p => 8 + (hi - p) / (hi - lo) * (PH - 8), step = (W - R) / b.length, x = i => (i + .5) * step;
   const vmax = Math.max(...b.map(x => x[5] || 0)) || 1, w = Math.max(1.5, step * .62);
   let s = "";
@@ -138,65 +152,155 @@ function chart() {
   b.forEach((c, i) => {
     if (!has(c[1]) || !has(c[4])) return;
     const col = c[4] >= c[1] ? "#7FD6A0" : "#F08D8D", t = y(Math.max(c[1], c[4])), h = Math.max(1, Math.abs(y(c[1]) - y(c[4]))), vh = (c[5] || 0) / vmax * VH;
-    s += `<path d="M${x(i)} ${y(c[2])}V${y(c[3])}" stroke="${col}"/><rect x="${x(i) - w / 2}" y="${t}" width="${w}" height="${h}" fill="${col}"/><rect x="${x(i) - w / 2}" y="${VY + VH - vh}" width="${w}" height="${vh}" fill="${col}" opacity=".45"/>`;
+    s += `<path d="M${x(i)} ${y(c[2])}V${y(c[3])}" stroke="${col}"/><rect x="${x(i) - w / 2}" y="${t}" width="${w}" height="${h}" fill="${col}"/>${editing ? "" : `<rect x="${x(i) - w / 2}" y="${VY + VH - vh}" width="${w}" height="${vh}" fill="${col}" opacity=".45"/>`}`;
   });
   const ma = b.map((c, i) => has(c[6]) ? `${x(i)},${y(c[6])}` : null).filter(Boolean);
   s += `<polyline points="${ma.join(" ")}" fill="none" stroke="#F2A36B" stroke-width="3"/>`;
+  let lastGrip = -99, grip = 0;
   let lastText = -99; // labels that would overlap are left out; the list below has them all
   shown.sort((a, b) => y(a.price) - y(b.price)).forEach(l => {
+    if (editing) {
+      grip = y(l.price) - lastGrip < 36 ? grip + 1 : 0; // grips of close levels stand side by side
+      lastGrip = y(l.price);
+      const gx = W - R - 18 - grip * 40;
+      s += `<g class="grab" data-i="${l.i}" data-y="${y(l.price)}"><path d="M0 ${y(l.price)}H${W - R}" stroke="${l.color}" stroke-width="3.5"/><circle cx="${gx}" cy="${y(l.price)}" r="17" fill="${l.color}"/><text x="${gx}" y="${y(l.price) + 8}" text-anchor="middle" font-size="24" font-weight="700" fill="#1B1931">↕</text><text class="tag" x="6" y="${y(l.price) - 6}" fill="${l.color}" font-size="19" font-weight="700" stroke="#1B1931" stroke-width="5" paint-order="stroke"${y(l.price) - lastText < 21 ? ` opacity="0"` : ""}>${l.label} · ${num(l.price)}</text></g>`;
+      if (y(l.price) - lastText >= 21) lastText = y(l.price);
+      return;
+    }
     s += `<path d="M0 ${y(l.price)}H${W - R}" stroke="${l.color}" stroke-width="${l.main ? 3 : 1.8}" stroke-dasharray="9 6"/>`;
-    if (!l.own && y(l.price) - lastText < 21) return;
-    if (!l.own) lastText = y(l.price); // his own label stands on the right, clear of the others
-    s += `<text ${l.own ? `x="${W - R - 6}" text-anchor="end"` : `x="6"`} y="${y(l.price) - 6}" fill="${l.color}" font-size="19" font-weight="700" stroke="#1B1931" stroke-width="5" paint-order="stroke">${l.label} · ${num(l.price)}</text>`;
+    if (y(l.price) - lastText < 21) return;
+    lastText = y(l.price);
+    s += `<text x="6" y="${y(l.price) - 6}" fill="${l.color}" font-size="19" font-weight="700" stroke="#1B1931" stroke-width="5" paint-order="stroke">${l.label} · ${num(l.price)}</text>`;
   });
   const ry = r => 440 + (100 - r) * .95, rsi = b.map((c, i) => has(c[7]) ? `${x(i)},${ry(c[7])}` : null).filter(Boolean);
-  for (const r of [rsiCfg.high, rsiCfg.low]) s += `<path d="M0 ${ry(r)}H${W - R}" stroke="#6b648c" stroke-dasharray="5 5"/><text x="${W - R + 6}" y="${ry(r) + 6}" fill="#b9b1c6" font-size="17">${r}</text>`;
-  s += `<polyline points="${rsi.join(" ")}" fill="none" stroke="#B9A5F5" stroke-width="2.5"/><text x="6" y="436" fill="#B9A5F5" font-size="19" font-weight="700">RSI ${rsiCfg.period}${has(b.at(-1)[7]) ? " · " + num(b.at(-1)[7], 0) : " · ไม่มีข้อมูล"}</text>`;
+  if (!editing) for (const r of [rsiCfg.high, rsiCfg.low]) s += `<path d="M0 ${ry(r)}H${W - R}" stroke="#6b648c" stroke-dasharray="5 5"/><text x="${W - R + 6}" y="${ry(r) + 6}" fill="#b9b1c6" font-size="17">${r}</text>`;
+  if (!editing) s += `<polyline points="${rsi.join(" ")}" fill="none" stroke="#B9A5F5" stroke-width="2.5"/><text x="6" y="436" fill="#B9A5F5" font-size="19" font-weight="700">RSI ${rsiCfg.period}${has(b.at(-1)[7]) ? " · " + num(b.at(-1)[7], 0) : " · ไม่มีข้อมูล"}</text>`;
   const hidden = lines.filter(l => !shown.includes(l));
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟแท่งเทียน${mode2(viewKey())}">${s}<path id="cross" stroke="#F7F1EC" stroke-dasharray="4 4"/></svg>
-    <p id="readout" class="dim num" aria-live="off">แตะกราฟเพื่อดูราคาแต่ละ${viewKey() === "day" ? "วัน" : "สัปดาห์"}</p>
+  return `<svg class="chart${editing ? " editing" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟแท่งเทียน${mode2(viewKey())}">${s}<path id="cross" stroke="#F7F1EC" stroke-dasharray="4 4"/></svg>
+    <p id="readout" class="dim num" aria-live="off">${editing ? "จับเส้นแล้วลากขึ้นลงได้ เลื่อนหน้าจอให้แตะนอกกราฟ · " : ""}แตะกราฟเพื่อดูราคาแต่ละ${viewKey() === "day" ? "วัน" : "สัปดาห์"}</p>
     <p class="dim">เส้นส้ม = เส้นเฉลี่ย ${viewKey() === "day" ? v.average_days + " วัน (SMA)" : "30 สัปดาห์ (WMA30)"}${hidden.length ? " · อยู่นอกกราฟ: " + hidden.map(l => `${l.label} ${num(l.price)}`).join(", ") : ""}</p>`;
 }
 const mode2 = k => k === "day" ? "รายวัน" : "รายสัปดาห์";
 function levelList(lv) {
   if (lv === undefined) return "";
-  if (!lv) return `<h2>แนวรับ–แนวต้าน</h2><p class="dim">ข้อมูลไม่พอ</p>`;
+  if (editing) return levelForm();
+  const edit = stockPage ? `<div class="tags"><button class="btn" data-act="lv-edit">✎ แก้ไขแนว</button>${own(stockPage.ticker) ? `<button class="btn" data-act="lv-reset">ใช้ค่าระบบ</button>` : ""}</div>` : "";
+  if (!lv) return `<h2>แนวรับ–แนวต้าน</h2><p class="dim">ข้อมูลไม่พอ</p>${edit}`;
   const lines = levelLines(lv), res = lines.filter(l => l.label.startsWith("ต้าน")).reverse(), sup = lines.filter(l => l.label.startsWith("รับ"));
-  const row = (l, cls) => `<div class="kv"><span><b class="${cls}">${l.label}</b>${l.main ? ` <span class="badge dim">ใช้ในตารางสแกน</span>` : ""}<br><span class="dim">กลับตัว ${l.turns} ครั้ง · ล่าสุด ${day(l.last_date)}</span></span><span><b class="num">${num(l.price)}</b><br>${signed(l.distance_pct)}</span></div>`;
-  return `<h2>แนวรับ–แนวต้าน ${mode2(viewKey())}</h2><div class="card">${res.map(l => row(l, "down")).join("") || `<div class="kv dim"><span>ไม่พบแนวต้านเหนือราคานี้</span></div>`}
+  const row = (l, cls) => `<div class="kv"><span><b class="${cls}">${l.label}</b>${l.main ? ` <span class="badge dim">ใช้ในตารางสแกน</span>` : ""}${l.own ? "" : `<br><span class="dim">กลับตัว ${l.turns} ครั้ง · ล่าสุด ${day(l.last_date)}</span>`}</span><span><b class="num">${num(l.price)}</b><br>${signed(l.distance_pct)}</span></div>`;
+  const edited = stockPage && own(stockPage.ticker);
+  return `<h2>แนวรับ–แนวต้าน ${edited ? `<span class="badge warnc">ตั้งเอง</span>` : mode2(viewKey())}</h2>${edit}<div class="card" style="margin-top:10px">${res.map(l => row(l, "down")).join("") || `<div class="kv dim"><span>ไม่พบแนวต้านเหนือราคานี้</span></div>`}
     <div class="kv now"><span>ราคาล่าสุด</span><b class="num">${num(visibleBars().at(-1)?.[4])}</b></div>
     ${sup.map(l => row(l, "up")).join("") || `<div class="kv dim"><span>ไม่พบแนวรับใต้ราคานี้</span></div>`}</div>
-    <p class="dim">แนวมาจากจุดที่ราคาเคยกลับตัวใกล้กัน เป็นข้อมูลย้อนหลัง ไม่ได้บอกว่าครั้งหน้าจะรับหรือต้านอยู่</p>`;
+    <p class="dim">${edited ? "ใช้กับกราฟทั้งวันและสัปดาห์ การ์ด และแจ้งเตือนของหุ้นติดดาว เก็บในเครื่องนี้เท่านั้น ไม่มีผลต่อการคัดหุ้น" : "แนวมาจากจุดที่ราคาเคยกลับตัวใกล้กัน เป็นข้อมูลย้อนหลัง ไม่ได้บอกว่าครั้งหน้าจะรับหรือต้านอยู่"}</p>`;
 }
-function mineBox(problem = "") {
-  if (!stockPage) return "";
-  const p = mine(stockPage.ticker), under = p && has(stockPage.close) && stockPage.close < p;
-  return `<form id="mineForm" class="card"><label for="mineIn"><b class="warnc">รับของฉัน</b> ${p ? `<b class="num">${num(p)}</b> ${gap(p, stockPage.close)}` : `<span class="dim">ยังไม่ได้ตั้ง</span>`}</label>
-    ${under ? `<div class="note" style="margin-top:8px">ราคาล่าสุดต่ำกว่าแนวรับที่ตั้งไว้แล้ว ถ้าหุ้นเพิ่งแตกพาร์ให้ตั้งใหม่</div>` : ""}
-    <div class="tags"><input id="mineIn" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="ราคา" value="${p ?? ""}" aria-describedby="mineHelp"><button class="btn">บันทึก</button>${p ? `<button type="button" class="btn" data-act="mine-clear">ใช้ค่าระบบ</button>` : ""}</div>
-    ${problem ? `<div class="note" role="alert" style="margin-top:8px">${esc(problem)}</div>` : ""}
-    <div id="mineHelp" class="dim" style="margin-top:8px">ใช้แทนแนวรับของระบบในการ์ดและแจ้งเตือน (เตือนเฉพาะหุ้นที่ติดดาว) เก็บในเครื่องนี้เท่านั้น ไม่มีผลต่อการคัดหุ้น</div></form>`;
+/* Editing: `editing` holds the typed texts, one per level */
+let editing = null;
+const typed = () => [...document.querySelectorAll("#levelForm input")].map(i => i.value);
+const kindOf = t => { const p = priceOf(t), c = stockPage.close; return !p || !has(c) ? `<span class="dim">ใหม่</span>` : p > c ? `<b class="down">ต้าน</b>` : `<b class="up">รับ</b>`; };
+function redrawChart() { // leaves the form alone: replacing it would swallow the tap that caused this
+  editing = typed();
+  $("chartArea").innerHTML = chart();
+  document.querySelectorAll("#levelForm .lvrow > span").forEach((s, i) => s.innerHTML = kindOf(editing[i]));
 }
-function setMine(price) {
-  if (price) mySupport[stockPage.ticker] = price; else delete mySupport[stockPage.ticker];
-  store.set("mySupport", mySupport);
-  saveWatch();
-  $("chartBox").outerHTML = chartBox();
+const redraw = () => { $("chartBox").outerHTML = chartBox(); };
+function levelForm(problem = "") {
+  const close = stockPage.close;
+  return `<h2>แก้ไขแนวรับ–แนวต้าน</h2><form id="levelForm" class="card"><p class="dim" style="margin-top:0">ราคาล่าสุด <b class="num">${num(close)}</b> · สูงกว่านี้เป็นแนวต้าน ต่ำกว่านี้เป็นแนวรับ</p>
+    ${editing.map((t, i) => `<div class="lvrow"><span>${kindOf(t)}</span><input type="text" inputmode="decimal" autocomplete="off" maxlength="12" value="${esc(t)}" placeholder="ราคา" aria-label="ราคาแนวที่ ${i + 1}"><button type="button" class="btn" data-act="lv-del" data-i="${i}" aria-label="ลบแนวที่ ${i + 1}">ลบ</button></div>`).join("") || `<p class="dim">ไม่มีแนว</p>`}
+    ${problem ? `<div class="note" role="alert">${esc(problem)}</div>` : ""}
+    <div class="tags"><button type="button" class="btn" data-act="lv-add">+ เพิ่มแนว</button><button class="btn">บันทึก</button><button type="button" class="btn" data-act="lv-cancel">ยกเลิก</button></div></form>`;
 }
-function saveMine(text) {
-  const clean = text.replace(/,/g, "").trim(), price = /^\d+(\.\d+)?$/.test(clean) ? +clean : 0;
-  const problem = !(price > 0) ? "ใส่ราคาเป็นตัวเลขมากกว่า 0" : has(stockPage.close) && price >= stockPage.close ? `แนวรับต้องต่ำกว่าราคาล่าสุด ${num(stockPage.close)}` : "";
-  if (!problem) return setMine(price);
-  $("mineForm").outerHTML = mineBox(problem);
-  $("mineIn").value = text;
-  $("mineIn").focus();
+function priceOf(text) {
+  const t = text.replace(/,/g, "").trim();
+  return /^\d+(\.\d+)?$/.test(t) ? Math.round(+t * 100) / 100 : 0;
 }
-const chartBox = () => `<div id="chartBox">${views.day ? chips("mode", [["week", "รายสัปดาห์"], ["day", "รายวัน"]], viewKey()) : ""}${chips("range", RANGES[viewKey()].map(([v, t]) => [String(v), t]), String(range[viewKey()]))}${chart()}${levelList(views[viewKey()].levels)}${mineBox()}</div>`;
+const MAX_LEVELS = 12;
+function levelAction(act, i) {
+  const t = stockPage.ticker;
+  if (act === "lv-edit") {
+    const lv = shownLevels() || {support: [], resistance: []};
+    editing = [...lv.resistance, ...lv.support].map(l => l.price).sort((a, b) => b - a).map(p => p.toFixed(2));
+  } else if (act === "lv-reset") { delete myLevels[t]; keepLevels(); }
+  else if (act === "lv-cancel") editing = null;
+  else if (act === "lv-del") editing = typed().filter((_, k) => k !== i);
+  else if (act === "lv-add") editing = [...typed(), ""];
+  redraw();
+  if (act === "lv-edit") document.querySelector("svg.chart")?.scrollIntoView({block: "start"});
+  if (act === "lv-add") [...document.querySelectorAll("#levelForm input")].at(-1).focus();
+}
+function keepLevels() { store.set("myLevels", myLevels); saveWatch(); }
+function saveLevels() {
+  editing = typed();
+  const texts = editing.filter(t => t.trim()), prices = texts.map(priceOf), close = stockPage.close;
+  const bad = texts.find((t, k) => !prices[k]), far = has(close) && texts.find((t, k) => prices[k] > close * 5 || prices[k] < close / 5);
+  const problem = bad ? `"${bad}" ไม่ใช่ราคาที่ใช้ได้` : far ? `"${far}" ห่างจากราคาล่าสุดเกิน 5 เท่า ตรวจตัวเลขอีกครั้ง` : texts.length > MAX_LEVELS ? `ตั้งได้ไม่เกิน ${MAX_LEVELS} แนว` : "";
+  if (problem) { redraw(); const f = $("levelForm"); f.previousElementSibling.remove(); f.outerHTML = levelForm(problem); return; }
+  myLevels[stockPage.ticker] = [...new Set(prices)].sort((a, b) => b - a);
+  editing = null;
+  keepLevels();
+  redraw();
+}
+/* 1 Jan 2027: for a few hours only one support could be set. It takes the place of the scan's supports. */
+async function upgradeMySupport() {
+  const old = store.get("mySupport", {});
+  for (const t of Object.keys(old)) {
+    try {
+      const d = await api("stock/" + encodeURIComponent(t));
+      if (d.state !== "ready") continue;
+      if (!own(t)) myLevels[t] = [...(d.views.week.levels?.resistance || []).map(l => Math.round(l.price * 100) / 100), old[t]];
+    } catch { continue; } // next start
+    delete old[t];
+    keepLevels();
+    store.set("mySupport", old);
+  }
+}
+/* Dragging a level: only while editing, so that scrolling the page never moves one */
+let drag = null;
+const svgY = (svg, e) => { const b = svg.getBoundingClientRect(); return (e.clientY - b.top) / b.height * scale.H; };
+view.addEventListener("change", e => { if (e.target.closest("#levelForm")) redrawChart(); });
+view.addEventListener("pointerdown", e => {
+  const svg = e.target.closest?.("svg.editing");
+  if (!svg || drag || e.button) return;
+  const y = svgY(svg, e), reach = 24 / svg.getBoundingClientRect().height * scale.H; // a fingertip
+  const held = e.target.closest("circle, text")?.closest(".grab");
+  const near = held ? {g: held, off: held.dataset.y - y} : [...svg.querySelectorAll(".grab")].map(g => ({g, off: +g.dataset.y - y})).sort((a, b) => Math.abs(a.off) - Math.abs(b.off))[0];
+  if (!near || Math.abs(near.off) > reach) return;
+  document.activeElement?.blur(); // closes the keyboard; a typed price is kept
+  const g = svg.isConnected ? near.g : null;
+  if (!g) return;
+  drag = {svg, g, off: near.off, i: +g.dataset.i, id: e.pointerId, moved: false};
+  svg.setPointerCapture(e.pointerId);
+  g.parentNode.append(g); // on top of the others
+});
+view.addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const y = Math.max(scale.top, Math.min(scale.top + scale.height, svgY(drag.svg, e) + drag.off));
+  if (!drag.moved && Math.abs(y - drag.g.dataset.y) < 4) return; // a tap is not a move
+  drag.moved = true;
+  const price = Math.max(.01, scale.hi - (y - scale.top) / scale.height * (scale.hi - scale.lo)).toFixed(2), up = +price > stockPage.close, color = up ? "#F08D8D" : "#7FD6A0";
+  drag.g.setAttribute("transform", `translate(0 ${y - drag.g.dataset.y})`);
+  drag.g.querySelector("path").setAttribute("stroke", color);
+  drag.g.querySelector("circle").setAttribute("fill", color);
+  const tag = drag.g.querySelector(".tag");
+  tag.textContent = `${up ? "ต้าน" : "รับ"} · ${num(+price)}`; tag.setAttribute("fill", color); tag.setAttribute("opacity", 1);
+  const input = document.querySelectorAll("#levelForm input")[drag.i];
+  input.value = price;
+  input.parentNode.firstElementChild.innerHTML = kindOf(price);
+});
+view.addEventListener("pointerup", e => { if (drag?.id === e.pointerId) { const moved = drag.moved; drag = null; if (moved) redrawChart(); } });
+view.addEventListener("pointercancel", e => { // the system took the touch: back to where the line was
+  if (drag?.id !== e.pointerId) return;
+  document.querySelectorAll("#levelForm input")[drag.i].value = editing[drag.i];
+  drag = null;
+  redrawChart();
+});
+const chartBox = () => `<div id="chartBox">${views.day ? chips("mode", [["week", "รายสัปดาห์"], ["day", "รายวัน"]], viewKey()) : ""}${chips("range", RANGES[viewKey()].map(([v, t]) => [String(v), t]), String(range[viewKey()]))}<div id="chartArea">${chart()}</div>${levelList(shownLevels())}</div>`;
 view.addEventListener("pointerdown", readout);
 view.addEventListener("pointermove", readout);
 function readout(e) {
   const svg = e.target.closest?.("svg.chart");
-  if (!svg) return;
+  if (!svg || drag) return;
   const b = visibleBars(), box = svg.getBoundingClientRect(), step = 634 / b.length;
   const i = Math.max(0, Math.min(b.length - 1, Math.floor((e.clientX - box.left) / box.width * 700 / step))), c = b[i];
   $("cross").setAttribute("d", `M${(i + .5) * step} 0V535`);
@@ -241,6 +345,7 @@ function drawStock(d) {
   const r = d.row;
   $("title").textContent = r.ticker;
   views = d.views;
+  editing = null;
   stockPage = {ticker: r.ticker, close: r.last_close};
   const pass = (k, t) => `<span class="badge ${d.passes[k] === null ? "dim" : d.passes[k] ? "up" : "down"}">${d.passes[k] === null ? "–" : d.passes[k] ? "✓" : "✗"} ${t}</span>`;
   const kv = (a, b) => `<div class="kv"><span>${a}</span><span class="num">${b}</span></div>`;
@@ -291,7 +396,7 @@ function drawSectors(d) {
 function drawMarket(d) {
   const t = d.trend, b = d.breadth, h = d.health;
   views = {week: {bars: d.bars}};
-  stockPage = null;
+  stockPage = editing = null;
   const box = (a, big, small) => `<div class="card"><div class="dim">${a}</div><div class="big">${big}</div><div class="dim">${small}</div></div>`;
   view.innerHTML = chips("index", [["SPY", "S&amp;P 500"], ["QQQ", "NASDAQ 100"], ["IWM", "หุ้นเล็ก"], ["DIA", "Dow Jones"]], index)
     + (d.state === "updating" ? `<div class="note" role="status">กำลังอัปเดตข้อมูล…</div>` : "")
@@ -309,7 +414,7 @@ function drawMarket(d) {
 /* Notifications: switched on per phone. PUSH_KEY is the public half of the key made by mobile/push.mjs */
 const PUSH_KEY = "BKmxnl9CupcLXCl0acfidWHgCfVtH1rBOCZbgx653n-5QESt6CR5_DIfplrFuoj7jQ3cFHfXa8d_1TFBHmeWxn4";
 const keyBytes = k => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-const saveWatch = () => Promise.all([seerAlerts.write("stars", stars), seerAlerts.write("support", mySupport)]).catch(() => {});
+const saveWatch = () => Promise.all([seerAlerts.write("stars", stars), seerAlerts.write("levels", myLevels)]).catch(() => {});
 async function alertBox(problem = "") {
   const box = $("alerts");
   if (!box) return;
@@ -347,7 +452,7 @@ function drawStars(d) {
   const match = new Set(d.match.map(r => r.ticker));
   view.innerHTML = metaNotes(d.meta, d.state) + priceTime(d.meta) + stars.map(t => known.has(t)
     ? card(known.get(t), match.has(t) ? `<div class="up">✓ ผ่านครบทั้งสองเกณฑ์</div>` : "")
-    : `<div class="card line"><a class="grow" href="#/s/${encodeURIComponent(t)}"><span class="sym">${esc(t)}</span><div class="dim">ไม่ติดตารางขาขึ้นตอนนี้ — แตะเพื่อดูรายละเอียด${mine(t) ? ` · รับของฉัน <b class="num warnc">${num(mine(t))}</b>` : ""}</div></a>${starBtn(t)}</div>`).join("");
+    : `<div class="card line"><a class="grow" href="#/s/${encodeURIComponent(t)}"><span class="sym">${esc(t)}</span><div class="dim">ไม่ติดตารางขาขึ้นตอนนี้ — แตะเพื่อดูรายละเอียด${own(t) ? ` · <span class="warnc">ตั้งแนวเอง ${own(t).length} เส้น</span>` : ""}</div></a>${starBtn(t)}</div>`).join("");
 }
 
 function drawSearch() {
@@ -376,7 +481,7 @@ function route() {
   return load("market?index=" + index, "กำลังอ่านภาพตลาด<br><span class='dim'>ครั้งแรกราว 1 นาที</span>", drawMarket);
 }
 $("searchBtn").onclick = () => location.hash = "#/search";
-view.addEventListener("submit", e => { e.preventDefault(); if (e.target.id === "mineForm") return saveMine($("mineIn").value); const q = $("q").value.trim().toUpperCase(); if (q) location.hash = "#/s/" + encodeURIComponent(q); });
+view.addEventListener("submit", e => { e.preventDefault(); if (e.target.id === "levelForm") return saveLevels(); const q = $("q").value.trim().toUpperCase(); if (q) location.hash = "#/s/" + encodeURIComponent(q); });
 view.addEventListener("click", async e => {
   const b = e.target.closest("button");
   if (!b) return;
@@ -390,14 +495,15 @@ view.addEventListener("click", async e => {
     const v = b.dataset.v;
     if (b.dataset.chip === "range" || b.dataset.chip === "mode") {
       if (b.dataset.chip === "mode") { mode = v; store.set("mode", v); } else { range[viewKey()] = +v; store.set("range", range); }
-      $("chartBox").outerHTML = chartBox();
+      if (editing) editing = typed();
+      redraw();
       return;
     }
     if (b.dataset.chip === "scan") { scanTab = v; sector = ""; store.set("scanTab", v); }
     if (b.dataset.chip === "sector") sector = v;
     if (b.dataset.chip === "index") index = v;
     route();
-  } else if (b.dataset.act === "mine-clear") setMine(null);
+  } else if (b.dataset.act?.startsWith("lv-")) levelAction(b.dataset.act, +b.dataset.i);
   else if (b.dataset.act?.startsWith("push-")) {
     b.disabled = true;
     if (b.dataset.act === "push-on") b.textContent = "กำลังเปิด… อาจนานถึง 1 นาที";
@@ -418,4 +524,5 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
   if (location.hash === e.data.page) route(); else location.hash = e.data.page;
 });
 saveWatch(); // stars from before notifications existed
+upgradeMySupport();
 route();

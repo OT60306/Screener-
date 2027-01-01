@@ -40,15 +40,19 @@ test("market change and new matches; a starred stock is not listed twice", () =>
 });
 test("snapshot keeps what compose needs", () => {
   const s = snapshot({generated_at: "t", match: [{ticker: "AAA"}]}, 2, [{ticker: "AAA", stage: 2, last_close: 5, support_price: 4, resistance_price: null}]);
-  assert.deepEqual(s, {at: "t", match: ["AAA"], spy: 2, stars: {AAA: {stage: 2, close: 5, support: 4, resistance: null, mine: null, match: true}}});
-  assert.equal(snapshot({match: []}, 1, [{ticker: "AAA"}], {AAA: 95}).stars.AAA.mine, 95);
+  assert.deepEqual(s, {at: "t", match: ["AAA"], spy: 2, stars: {AAA: {stage: 2, close: 5, support: 4, resistance: null, own: null, match: true}}});
+  assert.deepEqual(snapshot({match: []}, 1, [{ticker: "AAA"}], {AAA: [95]}).stars.AAA.own, [95]);
 });
-test("the owner's own support replaces the scan's", () => {
-  const to = (close, mine) => compose(state(), state({}, {AAA: star({close, mine})}));
-  assert.match(to(94, 95).body, /^AAA: หลุดแนวรับที่คุณตั้ง 95.00$/);
-  assert.equal(to(89, 80).quiet, true); // under the scan's 90, above his 80
-  assert.match(to(50, 95).body, /ควรตั้งแนวรับใหม่/);
-  assert.equal(compose(state({}, {AAA: star({close: 94})}), state({}, {AAA: star({close: 93, mine: 95})})).quiet, true); // already under
+test("the owner's own levels replace the scan's", () => {
+  const to = (close, own) => compose(state(), state({}, {AAA: star({close, own})}));
+  assert.match(to(94, [120, 95]).body, /^AAA: หลุดแนวรับที่คุณตั้ง 95.00$/);
+  assert.match(to(88, [95, 91]).body, /หลุดแนวรับที่คุณตั้ง 91.00 และ 95.00$/);
+  assert.match(to(106, [105]).body, /^AAA: ผ่านแนวต้านที่คุณตั้ง 105.00$/);
+  assert.equal(to(89, [80]).quiet, true); // under the scan's 90
+  assert.equal(to(111, [120]).quiet, true); // over the scan's 110
+  assert.equal(to(89, []).quiet, true); // he removed every level
+  assert.match(to(50, [95]).body, /ควรตั้งแนวใหม่/);
+  assert.equal(compose(state({}, {AAA: star({close: 94})}), state({}, {AAA: star({close: 93, own: [95]})})).quiet, true); // already under
 });
 
 const jwk = generateKeyPairSync("ec", {namedCurve: "P-256"}).privateKey.export({format: "jwk"});
